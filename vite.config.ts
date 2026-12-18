@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // GitHub Pages serves this project from /Framecraft/, not the domain root.
+    base: '/Framecraft/',
     plugins: [
       react(),
       tailwindcss(),
