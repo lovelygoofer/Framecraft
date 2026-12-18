@@ -1,0 +1,8 @@
+{
+  "name": "FrameCraft",
+  "description": "Interactive video editing practice platform featuring a DaVinci Resolve Edit Page simulator, keyboard shortcut trainer, visual workflow demonstrations, and hands-on editing challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
