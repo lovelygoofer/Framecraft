@@ -1,17 +1,30 @@
-import { useState } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import { Sliders, Volume2, Type, RotateCcw } from 'lucide-react';
 import { TimelineClip } from '../../types/editor';
 import { DEFAULT_GRADE, DEFAULT_KEYFRAMES, DEFAULT_TRANSFORM } from '../../data/mediaAssets';
 
 interface InspectorPanelProps {
   clip: TimelineClip | null;
-  onUpdateClip: (clipId: string, updater: (prev: TimelineClip) => TimelineClip) => void;
+  /**
+   * coalesceKey identifies the control being edited: consecutive edits with the same key within
+   * a short window become ONE undo step (dragging a slider is one step, not hundreds).
+   */
+  onUpdateClip: (clipId: string, updater: (prev: TimelineClip) => TimelineClip, coalesceKey?: string) => void;
 }
+
+/** The control that currently has focus sets the coalesce key used for its edits. */
+const CoalesceKeyContext = createContext<(key: string | undefined) => void>(() => {});
+
 
 type InspectorTab = 'video' | 'audio' | 'title';
 
-export function InspectorPanel({ clip, onUpdateClip }: InspectorPanelProps) {
+export function InspectorPanel({ clip, onUpdateClip: onUpdate }: InspectorPanelProps) {
   const [tab, setTab] = useState<InspectorTab>('video');
+  const keyRef = useRef<string | undefined>(undefined);
+  const setKey = (k: string | undefined) => {
+    keyRef.current = k;
+  };
+  const onUpdateClip = (clipId: string, updater: (prev: TimelineClip) => TimelineClip) => onUpdate(clipId, updater, keyRef.current);
 
   const effectiveTab: InspectorTab =
     clip?.kind === 'audio' ? 'audio' : clip?.kind === 'title' && tab === 'video' ? 'title' : tab;
@@ -33,6 +46,7 @@ export function InspectorPanel({ clip, onUpdateClip }: InspectorPanelProps) {
   }
 
   return (
+    <CoalesceKeyContext.Provider value={setKey}>
     <aside className="w-full h-full bg-[#181A1E] border-l border-[#262930] flex flex-col overflow-hidden">
       <div className="h-9 px-3 border-b border-[#262930] flex items-center justify-between shrink-0">
         <span className="text-xs font-semibold text-[#E6E8EC] truncate max-w-[160px]" title={clip.name}>
@@ -295,6 +309,8 @@ export function InspectorPanel({ clip, onUpdateClip }: InspectorPanelProps) {
               <label className="text-[11px] text-[#9AA1AC] block mb-1">Headline</label>
               <input
                 type="text"
+                onFocus={(e) => setKey(`text:${e.currentTarget.previousElementSibling?.textContent ?? ""}`)}
+                onBlur={() => setKey(undefined)}
                 value={clip.titleData?.headline ?? ''}
                 onChange={(e) =>
                   onUpdateClip(clip.id, (c) => ({
@@ -314,6 +330,8 @@ export function InspectorPanel({ clip, onUpdateClip }: InspectorPanelProps) {
               <label className="text-[11px] text-[#9AA1AC] block mb-1">Subtitle / Role</label>
               <input
                 type="text"
+                onFocus={(e) => setKey(`text:${e.currentTarget.previousElementSibling?.textContent ?? ""}`)}
+                onBlur={() => setKey(undefined)}
                 value={clip.titleData?.subtitle ?? ''}
                 onChange={(e) =>
                   onUpdateClip(clip.id, (c) => ({
@@ -401,6 +419,7 @@ export function InspectorPanel({ clip, onUpdateClip }: InspectorPanelProps) {
         )}
       </div>
     </aside>
+    </CoalesceKeyContext.Provider>
   );
 }
 
@@ -417,6 +436,7 @@ interface SliderRowProps {
 
 function SliderRow({ label, value, min, max, step, unit, format, onChange }: SliderRowProps) {
   const display = format ? format(value) : String(value);
+  const setKey = useContext(CoalesceKeyContext);
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-[11px]">
@@ -432,6 +452,10 @@ function SliderRow({ label, value, min, max, step, unit, format, onChange }: Sli
         max={max}
         step={step}
         value={value}
+        aria-label={label}
+        onFocus={() => setKey(`slider:${label}`)}
+        onPointerDown={() => setKey(`slider:${label}`)}
+        onBlur={() => setKey(undefined)}
         onChange={(e) => onChange(parseFloat(e.target.value))}
         className="w-full accent-[#E5734A] h-1.5 bg-[#272A32] rounded cursor-pointer"
       />

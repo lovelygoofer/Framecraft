@@ -2,9 +2,19 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, RotateCcw } from 'lucide-react';
 import { EDITING_CHALLENGES } from '../data/challenges';
 import { VISUAL_DEMONSTRATIONS } from '../data/demonstrations';
-import { SHORTCUT_LIBRARY } from '../data/shortcuts';
+import { bindingCategory, bindingLabel, bindingsFor, SHORTCUT_BINDINGS } from '../commands/bindings';
+import { primaryChord } from '../commands/keymap';
+import { displayChord } from '../commands/keys';
+import { SOFTWARE_CONFIGS, SOFTWARE_IDS } from '../commands/software';
+import { challengeProficiency, shortcutProficiency } from '../persistence/proficiency';
 import { ChallengeCategory, UserProgress } from '../types/editor';
-import { formatKeyCombo } from '../utils/timecode';
+
+function formatPracticeTime(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  if (m < 1) return `${Math.round(seconds)}s`;
+  const h = Math.floor(m / 60);
+  return h > 0 ? `${h}h ${m % 60}m` : `${m}m`;
+}
 
 interface ProgressViewProps {
   progress: UserProgress;
@@ -35,7 +45,7 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
   }, [progress.shortcutStats]);
 
   const missedShortcuts = useMemo(() => {
-    return SHORTCUT_LIBRARY.map((item) => {
+    return SHORTCUT_BINDINGS.map((item) => {
       const st = progress.shortcutStats[item.id];
       return {
         item,
@@ -104,7 +114,17 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
         </div>
 
         {/* 4-Column KPI Strip */}
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="bg-[#16181C] border border-[#262930] rounded-lg p-4">
+            <div className="text-xs text-[#8B929E]">Active Practice Time</div>
+            <div className="text-3xl font-mono font-semibold tabular-nums text-[#F3F4F6] mt-1">
+              {formatPracticeTime(progress.practiceSeconds)}
+            </div>
+            <div className="text-xs text-[#9AA1AC] mt-1">
+              Sim {formatPracticeTime(progress.practiceSecondsByArea.simulator)} · Keys {formatPracticeTime(progress.practiceSecondsByArea.shortcuts)} · Challenges {formatPracticeTime(progress.practiceSecondsByArea.challenges)}
+            </div>
+          </div>
+
           <div className="bg-[#16181C] border border-[#262930] rounded-lg p-4">
             <div className="text-xs text-[#8B929E]">Overall Curriculum</div>
             <div className="text-3xl font-mono font-semibold tabular-nums text-[#F3F4F6] mt-1">
@@ -138,7 +158,9 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
             <div className="text-3xl font-mono font-semibold tabular-nums text-[#E5734A] mt-1">
               {completedChallengesCount} / {EDITING_CHALLENGES.length}
             </div>
-            <div className="text-xs text-[#9AA1AC] mt-1">Hands-on timeline tasks</div>
+            <div className="text-xs text-[#9AA1AC] mt-1">
+              {Object.values(progress.challengeAttempts).reduce((n, a) => n + a.attempts, 0)} verification attempts
+            </div>
           </div>
         </div>
 
@@ -155,13 +177,16 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
                 ).length;
                 const pct =
                   catChallenges.length > 0 ? Math.round((catDone / catChallenges.length) * 100) : 0;
+                const catProficient = catChallenges.filter(
+                  (c) => challengeProficiency(progress.challengeAttempts[c.id], Boolean(progress.completedChallenges[c.id])) === 'proficient'
+                ).length;
 
                 return (
                   <div key={cat} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[#D1D5DB] font-medium">{cat}</span>
                       <span className="font-mono tabular-nums text-[#9AA1AC]">
-                        {catDone} / {catChallenges.length} ({pct}%)
+                        {catDone} / {catChallenges.length} completed · {catProficient} proficient
                       </span>
                     </div>
                     <div className="h-2 bg-[#111214] border border-[#262930] rounded overflow-hidden">
@@ -204,17 +229,14 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
                   {missedShortcuts.map(({ item, missed, accuracy }) => (
                     <div key={item.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
                       <div>
-                        <div className="text-[#F3F4F6] font-medium">{item.action}</div>
-                        <div className="text-[#8B929E]">{item.category}</div>
+                        <div className="text-[#F3F4F6] font-medium">{bindingLabel(item)}</div>
+                        <div className="text-[#8B929E]">{SOFTWARE_CONFIGS[item.software].displayName} · {bindingCategory(item)}</div>
                       </div>
                       <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
                         <span className="text-[#F59E0B]">{missed} missed</span>
                         <span className="text-[#9AA1AC]">{accuracy}%</span>
                         <span className="px-2 py-1 bg-[#111214] border border-[#2D323B] rounded text-[#E6E8EC]">
-                          {formatKeyCombo(
-                            progress.osProfile === 'mac' ? item.macKeys : item.winKeys,
-                            progress.osProfile
-                          )}
+                          {displayChord(primaryChord(item, progress.osProfile, progress.customMappings))}
                         </span>
                       </div>
                     </div>
@@ -229,27 +251,25 @@ export function ProgressView({ progress, onDrillMissed, onResetProgress }: Progr
         <section className="bg-[#16181C] border border-[#262930] rounded-lg p-5">
           <h2 className="text-base font-semibold text-[#F3F4F6] mb-3">Software Readiness</h2>
           <div className="grid md:grid-cols-3 gap-4 text-xs">
-            <div className="p-3.5 bg-[#111214] border border-[#262930] rounded-md space-y-1">
-              <div className="font-semibold text-[#F3F4F6] text-sm">DaVinci Resolve 19</div>
-              <div className="text-[#22C55E]">Primary Edit Page Simulator · Full Curriculum</div>
-              <p className="text-[#9AA1AC] pt-1">
-                {completedChallengesCount} of {EDITING_CHALLENGES.length} editing challenges completed.
-              </p>
-            </div>
-            <div className="p-3.5 bg-[#111214] border border-[#262930] rounded-md space-y-1">
-              <div className="font-semibold text-[#F3F4F6] text-sm">Adobe After Effects</div>
-              <div className="text-[#7CC4FA]">Composition Layout & Shortcut Drills Ready</div>
-              <p className="text-[#9AA1AC] pt-1">
-                Layer split, Position/Scale keyframe shortcuts, and trim drills supported.
-              </p>
-            </div>
-            <div className="p-3.5 bg-[#111214] border border-[#262930] rounded-md space-y-1">
-              <div className="font-semibold text-[#F3F4F6] text-sm">CapCut Desktop</div>
-              <div className="text-[#7CC4FA]">Magnetic Track & Shortcut Drills Ready</div>
-              <p className="text-[#9AA1AC] pt-1">
-                Split, Select, and Play/Pause workflow bindings active in Simulator & Shortcut Lab.
-              </p>
-            </div>
+            {SOFTWARE_IDS.map((sw) => {
+              const cfg = SOFTWARE_CONFIGS[sw];
+              const list = bindingsFor(sw, progress.softwareVersions[sw]);
+              const proficient = list.filter((b) => shortcutProficiency(progress.shortcutStats[b.id]) === 'proficient').length;
+              return (
+                <div key={sw} className="p-3.5 bg-[#111214] border border-[#262930] rounded-md space-y-1">
+                  <div className="font-semibold text-[#F3F4F6] text-sm">
+                    {cfg.displayName} {progress.softwareVersions[sw] ?? cfg.defaultVersion}
+                  </div>
+                  <div className={cfg.supportLevel === 'full' ? 'text-[#22C55E]' : 'text-[#7CC4FA]'}>
+                    {cfg.supportLevel === 'full' ? 'Full simulator + challenges' : 'Shortcut drills · simulator preview'}
+                  </div>
+                  <p className="text-[#9AA1AC] pt-1">
+                    {proficient} of {list.length} shortcuts proficient
+                    {sw === 'davinci' && ` · ${completedChallengesCount} of ${EDITING_CHALLENGES.length} challenges completed`}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

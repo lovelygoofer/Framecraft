@@ -1,5 +1,6 @@
 import { VisualDemonstration } from '../types/editor';
 import { createClipFromAsset, MEDIA_ASSETS } from './mediaAssets';
+import { assetUrl } from '../media/assetUrl';
 
 const asset = (id: string) => MEDIA_ASSETS.find((a) => a.id === id)!;
 
@@ -15,8 +16,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Tour the four core Edit Page zones: Media Pool, Dual Viewers (Source vs. Timeline), the Edit Toolbar, and the Multi-Track Timeline.',
     originalSummary: 'Empty timeline with raw A-Roll and B-Roll clips resting inside the Media Pool bins.',
     finalSummary: 'Source clip inspected with In/Out marks and inserted cleanly onto V1 with Inspector properties visible.',
-    previewImage: '/src/assets/images/clip_city_timelapse_1797583856647.jpg',
-    finalPreviewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
+    previewImage: assetUrl('src/assets/images/clip_city_timelapse_1797583856647.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
     steps: [
       {
         title: 'Inspect Footage in the Media Pool',
@@ -67,8 +68,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Scrub rapidly across interview footage using J, K, and L shuttle keys while dropping color-coded markers on key dialogue beats.',
     originalSummary: 'Unmarked 12-second interview clip with no edit cues or playhead flags.',
     finalSummary: 'Key story moments flagged with timeline markers and In/Out selection ready for trimming.',
-    previewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
-    finalPreviewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
+    previewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
     steps: [
       {
         title: 'Shuttle Forward with L',
@@ -103,8 +104,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
     ],
     simulatorPreset: {
       clips: [
-        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo2-v1', duration: 9, linkedClipId: 'demo2-a1' }),
-        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo2-a1', duration: 9, linkedClipId: 'demo2-v1' }),
+        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo2-v1', duration: 9, linkId: 'demo2-link' }),
+        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo2-a1', duration: 9, linkId: 'demo2-link' }),
       ],
       playhead: 1.0,
     },
@@ -120,8 +121,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Slice out an awkward mid-sentence pause without leaving a black gap on the timeline using Cmd/Ctrl+B and Shift+Backspace.',
     originalSummary: 'Continuous interview take containing a 2.5-second silent pause in the middle.',
     finalSummary: 'Pause cleanly removed and trailing clip snapped flush with zero black gap.',
-    previewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
-    finalPreviewImage: '/src/assets/images/clip_coffee_broll_1797583856141.jpg',
+    previewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_coffee_broll_1797583856141.jpg'),
     steps: [
       {
         title: 'Split Start of Pause (Cmd/Ctrl + B)',
@@ -156,8 +157,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
     ],
     simulatorPreset: {
       clips: [
-        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo3-v1', duration: 9.5, linkedClipId: 'demo3-a1' }),
-        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo3-a1', duration: 9.5, linkedClipId: 'demo3-v1' }),
+        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo3-v1', duration: 9.5, linkId: 'demo3-link' }),
+        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo3-a1', duration: 9.5, linkId: 'demo3-link' }),
       ],
       playhead: 3.5,
       markers: [
@@ -177,8 +178,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Set spoken dialogue cleanly above the underscore bed by adjusting dB gain in the Inspector and adding smooth audio fades.',
     originalSummary: 'Underscore music track at 0 dB overpowering spoken interview dialogue.',
     finalSummary: 'Dialogue clear at +2 dB while music sits warmly underneath at -18 dB with 1.0s fade-in/out.',
-    previewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
-    finalPreviewImage: '/src/assets/images/clip_coffee_broll_1797583856141.jpg',
+    previewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_coffee_broll_1797583856141.jpg'),
     steps: [
       {
         title: 'Select Music Bed on Track A2',
@@ -213,8 +214,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
     ],
     simulatorPreset: {
       clips: [
-        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo4-v1', duration: 8, linkedClipId: 'demo4-a1' }),
-        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo4-a1', duration: 8, linkedClipId: 'demo4-v1', volumeDb: -2 }),
+        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'demo4-v1', duration: 8, linkId: 'demo4-link' }),
+        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'demo4-a1', duration: 8, linkId: 'demo4-link', volumeDb: -2 }),
         createClipFromAsset(asset('asset-music-bed'), 'A2', 0, { id: 'demo4-a2', duration: 8, volumeDb: 0, fadeIn: 0, fadeOut: 0 }),
       ],
       playhead: 2.0,
@@ -231,8 +232,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Overlay a speaker nameplate on Track V2 above A-Roll and smooth a B-Roll cut using a Cross Dissolve transition.',
     originalSummary: 'Hard jump cut between interview and espresso B-Roll with no speaker title.',
     finalSummary: 'Clean Lower Third stacked on V2 and 0.8s Cross Dissolve blending into coffee B-Roll.',
-    previewImage: '/src/assets/images/clip_interview_studio_1797583858404.jpg',
-    finalPreviewImage: '/src/assets/images/clip_coffee_broll_1797583856141.jpg',
+    previewImage: assetUrl('src/assets/images/clip_interview_studio_1797583858404.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_coffee_broll_1797583856141.jpg'),
     steps: [
       {
         title: 'Stack Lower Third on Track V2',
@@ -284,8 +285,8 @@ export const VISUAL_DEMONSTRATIONS: VisualDemonstration[] = [
       'Correct cool underexposed B-Roll using Inspector color controls, then animate a smooth 1.0x to 1.15x slow push-in.',
     originalSummary: 'Static cool-toned runner footage with flat exposure.',
     finalSummary: 'Balanced warm golden grade with subtle documentary push-in motion across the clip.',
-    previewImage: '/src/assets/images/clip_neon_runner_1797583856111.jpg',
-    finalPreviewImage: '/src/assets/images/clip_mountain_drone_1797583857642.jpg',
+    previewImage: assetUrl('src/assets/images/clip_neon_runner_1797583856111.jpg'),
+    finalPreviewImage: assetUrl('src/assets/images/clip_mountain_drone_1797583857642.jpg'),
     steps: [
       {
         title: 'Lift Exposure & Contrast',

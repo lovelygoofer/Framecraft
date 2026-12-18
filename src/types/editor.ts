@@ -15,9 +15,16 @@ export interface MediaAsset {
   name: string;
   bin: 'A-Roll' | 'B-Roll' | 'Audio & SFX' | 'Titles & FX';
   kind: 'video' | 'audio' | 'title';
-  duration: number; // seconds
+  duration: number; // seconds — full source media length
   fps: number;
   resolution?: string;
+  /**
+   * Playable media file, relative to the app base URL (e.g. 'media/interview.mp4').
+   * Titles are generators and have no file. See docs/ARCHITECTURE.md › Media.
+   */
+  src?: string;
+  /** Sync-sound partner: editing this video asset onto the timeline also places this audio asset, linked. */
+  syncAudioAssetId?: string;
   thumbnail?: string;
   waveformSeed?: number[];
   defaultColor?: string;
@@ -61,7 +68,19 @@ export interface TimelineClip {
   startTime: number; // timeline start in seconds
   duration: number; // visible duration on timeline in seconds
   sourceIn: number; // media offset in seconds
-  maxDuration: number; // full source media length
+  maxDuration: number; // full source media length (source out may never exceed this, except titles)
+  /**
+   * Link group: every clip sharing a linkId is linked (e.g. picture + sync sound).
+   * Invariant: a group has >= 2 members and at most one member per track.
+   */
+  linkId?: string;
+  /**
+   * Identity of the clip this one was derived from (by split / overwrite). Stable across edits, so
+   * challenge evaluation can check "the interview clip" no matter how many times it was cut.
+   * Defaults to the clip's own id.
+   */
+  originClipId?: string;
+  /** @deprecated legacy pairwise link; converted to linkId by normalizeClips(). Do not write. */
   linkedClipId?: string;
   thumbnail?: string;
   waveformSeed?: number[];
@@ -104,18 +123,34 @@ export interface TimelineMarker {
   color: 'blue' | 'amber' | 'emerald' | 'coral';
 }
 
-export interface EditorState {
+/**
+ * The undoable editing document. Everything in here is captured by undo/redo.
+ * Owned by src/engine (reducer); UI must never mutate it directly.
+ */
+export interface EditorDocument {
   clips: TimelineClip[];
   tracks: TrackState[];
   markers: TimelineMarker[];
-  playhead: number;
   inPoint: number | null;
   outPoint: number | null;
   selectedClipIds: string[];
+  /** Monotonic counter used for deterministic id generation inside the reducer. */
+  seq: number;
+}
+
+/** Non-undoable editor UI state (tool, toggles, zoom). Playhead lives in the playback engine. */
+export interface EditorViewState {
   activeTool: EditTool;
   snapping: boolean;
   linkedSelection: boolean;
   zoomPxPerSec: number;
+}
+
+/** Initial content for the simulator (sandbox, demo preset, challenge). */
+export interface TimelinePreset {
+  clips: TimelineClip[];
+  playhead: number;
+  markers?: TimelineMarker[];
 }
 
 export type ShortcutCategory =
@@ -124,21 +159,6 @@ export type ShortcutCategory =
   | 'Tools & Modes'
   | 'Track & View'
   | 'Color & Audio';
-
-export interface ShortcutItem {
-  id: string;
-  software: SoftwareId;
-  category: ShortcutCategory;
-  action: string;
-  description: string;
-  macKeys: string[]; // e.g. ['Cmd', 'B'] or ['B']
-  winKeys: string[]; // e.g. ['Ctrl', 'B'] or ['B']
-  codeKey: string; // normalized primary key e.g. 'KeyB'
-  requiresMod?: boolean; // Cmd/Ctrl
-  requiresShift?: boolean;
-  requiresAlt?: boolean;
-  visualEffect: string;
-}
 
 export interface DemoStep {
   title: string;
@@ -163,11 +183,7 @@ export interface VisualDemonstration {
   previewImage: string;
   finalPreviewImage: string;
   steps: DemoStep[];
-  simulatorPreset: {
-    clips: TimelineClip[];
-    playhead: number;
-    markers?: TimelineMarker[];
-  };
+  simulatorPreset: TimelinePreset;
 }
 
 export type ChallengeCategory =
@@ -177,10 +193,26 @@ export type ChallengeCategory =
   | 'Visual Editing'
   | 'Advanced Techniques';
 
+/** Context given to every challenge criterion. See src/challenges/evaluator.ts. */
+export interface ChallengeEvaluationContext {
+  /** Document as the learner left it. */
+  doc: EditorDocument;
+  /** Document the challenge started from. */
+  initial: EditorDocument;
+  /** Command ids the learner executed during the attempt. */
+  usedCommands: string[];
+}
+
+export interface CriterionOutcome {
+  passed: boolean;
+  /** Human-readable explanation shown when the criterion fails. */
+  detail?: string;
+}
+
 export interface ChallengeCriterion {
   id: string;
   label: string;
-  check: (state: EditorState, usedShortcuts: string[]) => boolean;
+  check: (ctx: ChallengeEvaluationContext) => boolean | CriterionOutcome;
 }
 
 export interface EditingChallenge {
@@ -195,11 +227,7 @@ export interface EditingChallenge {
   referenceSummary: string;
   requiredShortcuts: string[];
   hints: string[];
-  initialState: {
-    clips: TimelineClip[];
-    playhead: number;
-    markers?: TimelineMarker[];
-  };
+  initialState: TimelinePreset;
   criteria: ChallengeCriterion[];
 }
 
@@ -211,12 +239,38 @@ export interface ShortcutStats {
   lastPracticedAt?: number;
 }
 
+export interface CustomMapping {
+  /** Chord strings, e.g. 'Cmd+Shift+B'. Undefined = use the default binding on that OS. */
+  mac?: string;
+  win?: string;
+}
+
+export interface ChallengeAttemptRecord {
+  attempts: number;
+  bestScore: number; // 0-100, share of criteria passed
+  lastScore: number;
+  lastAttemptAt: number;
+}
+
+export type PracticeArea = 'simulator' | 'shortcuts' | 'demonstrations' | 'challenges';
+
+/** Persisted learner progress (schema v2). See src/persistence. */
 export interface UserProgress {
+  schemaVersion: 2;
+  /** Completion: challenge passed at least once. */
   completedChallenges: Record<string, { score: number; completedAt: number; shortcutsUsed: number }>;
+  /** Proficiency inputs: every verification attempt, passed or not. */
+  challengeAttempts: Record<string, ChallengeAttemptRecord>;
   completedDemos: string[];
+  /** Keyed by shortcut binding id (e.g. 'dr-split-playhead'). */
   shortcutStats: Record<string, ShortcutStats>;
-  customMappings: Record<string, { macKeys: string[]; winKeys: string[] }>;
+  /** Keyed by shortcut binding id. */
+  customMappings: Record<string, CustomMapping>;
   osProfile: OSProfile;
   skipIntro: boolean;
-  totalPracticeMinutes: number;
+  /** Actual measured active practice time, in seconds. */
+  practiceSeconds: number;
+  practiceSecondsByArea: Record<PracticeArea, number>;
+  /** Selected product version per software (e.g. { davinci: '19' }). */
+  softwareVersions: Partial<Record<SoftwareId, string>>;
 }

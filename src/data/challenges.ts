@@ -1,5 +1,7 @@
 import { EditingChallenge } from '../types/editor';
 import { createClipFromAsset, MEDIA_ASSETS } from './mediaAssets';
+import { all, contiguous, fail, fromOrigin, linkedInSync, onlyOrigins, onTrack, pass, sourceRanges, timingUnchanged, TOL } from '../challenges/evaluator';
+import { clipEnd, EPS } from '../engine/model';
 
 const asset = (id: string) => MEDIA_ASSETS.find((a) => a.id === id)!;
 
@@ -26,12 +28,12 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
         createClipFromAsset(asset('asset-interview'), 'V1', 0, {
           id: 'ch1-v1',
           duration: 9.5,
-          linkedClipId: 'ch1-a1',
+          linkId: 'ch1-link',
         }),
         createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, {
           id: 'ch1-a1',
           duration: 9.5,
-          linkedClipId: 'ch1-v1',
+          linkId: 'ch1-link',
         }),
       ],
       playhead: 3.5,
@@ -42,35 +44,25 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
     },
     criteria: [
       {
-        id: 'c1-split',
-        label: 'Split the interview clip into at least two segments',
-        check: (state) => state.clips.filter((c) => c.trackId === 'V1').length >= 2,
+        id: 'c1-removed',
+        label: 'Exactly the 3.5s–6.0s pause is removed from the interview picture',
+        check: ({ doc }) => sourceRanges(doc, 'ch1-v1', 'V1', [[0, 3.5], [6, 9.5]]),
       },
       {
-        id: 'c1-duration',
-        label: 'Remove ~2.5s of dead air (total V1 duration between 6.2s and 7.6s)',
-        check: (state) => {
-          const total = state.clips
-            .filter((c) => c.trackId === 'V1')
-            .reduce((acc, c) => acc + c.duration, 0);
-          return total >= 6.2 && total <= 7.6;
-        },
+        id: 'c1-sync',
+        label: 'Dialogue is cut identically and stays linked and in sync',
+        check: ({ doc }) => all(sourceRanges(doc, 'ch1-a1', 'A1', [[0, 3.5], [6, 9.5]]), linkedInSync(doc, 'ch1-v1', 'ch1-a1')),
       },
       {
         id: 'c1-no-gap',
-        label: 'Close the timeline gap (no gap > 0.15s between V1 clips)',
-        check: (state) => {
-          const v1 = state.clips
-            .filter((c) => c.trackId === 'V1')
-            .sort((a, b) => a.startTime - b.startTime);
-          if (v1.length < 2) return false;
-          if (v1[0].startTime > 0.15) return false;
-          for (let i = 1; i < v1.length; i++) {
-            const gap = v1[i].startTime - (v1[i - 1].startTime + v1[i - 1].duration);
-            if (gap > 0.15) return false;
-          }
-          return true;
-        },
+        label: 'Gap closed: picture and sound play continuously from 0s (≈7.0s total)',
+        check: ({ doc }) => all(contiguous(doc, 'V1'), contiguous(doc, 'A1')),
+      },
+      {
+        id: 'c1-clean',
+        label: 'No other footage added to the timeline',
+        check: ({ doc }) =>
+          all(onlyOrigins(doc, 'V1', ['ch1-v1']), onlyOrigins(doc, 'A1', ['ch1-a1']), onlyOrigins(doc, 'V2', []), onlyOrigins(doc, 'A2', [])),
       },
     ],
   },
@@ -101,30 +93,35 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
     criteria: [
       {
         id: 'c2-count',
-        label: 'Keep all 3 B-Roll clips on Track V1',
-        check: (state) => state.clips.filter((c) => c.trackId === 'V1').length >= 3,
+        label: 'All 3 original B-Roll shots stay on V1, once each, in their original order',
+        check: ({ doc }) => {
+          const v1 = onTrack(doc, 'V1');
+          const order = v1.map((c) => c.originClipId ?? c.id);
+          if (v1.some((c) => !['ch2-v1', 'ch2-v2', 'ch2-v3'].includes(c.originClipId ?? c.id))) return fail('V1 contains footage that is not part of the montage');
+          return order.join() === 'ch2-v1,ch2-v2,ch2-v3' ? pass() : fail(`V1 order is ${v1.map((c) => c.name).join(' → ')}`);
+        },
       },
       {
         id: 'c2-pacing',
-        label: 'Trim every V1 clip to 3.2s or shorter for snappy pacing',
-        check: (state) => {
-          const v1 = state.clips.filter((c) => c.trackId === 'V1');
-          return v1.length >= 3 && v1.every((c) => c.duration <= 3.2);
+        label: 'Each shot is trimmed to 3.0s or shorter (and at least 1s)',
+        check: ({ doc }) => {
+          for (const id of ['ch2-v1', 'ch2-v2', 'ch2-v3']) {
+            const segs = fromOrigin(doc, id).filter((c) => c.trackId === 'V1');
+            const dur = segs.reduce((t, c) => t + c.duration, 0);
+            if (dur > 3 + EPS) return fail(`${segs[0]?.name ?? id} is ${dur.toFixed(2)}s long`);
+            if (dur < 1 - EPS) return fail(`${segs[0]?.name ?? id} is shorter than 1s`);
+          }
+          return pass();
         },
       },
       {
         id: 'c2-flush',
-        label: 'Eliminate all gaps between V1 clips',
-        check: (state) => {
-          const v1 = state.clips
-            .filter((c) => c.trackId === 'V1')
-            .sort((a, b) => a.startTime - b.startTime);
-          if (v1.length < 3 || v1[0].startTime > 0.15) return false;
-          for (let i = 1; i < v1.length; i++) {
-            const gap = v1[i].startTime - (v1[i - 1].startTime + v1[i - 1].duration);
-            if (Math.abs(gap) > 0.15) return false;
-          }
-          return true;
+        label: 'Shots sit flush back-to-back from 0s with no gaps (6–9s total)',
+        check: ({ doc }) => {
+          const c = contiguous(doc, 'V1');
+          if (!c.passed) return c;
+          const end = Math.max(...onTrack(doc, 'V1').map(clipEnd));
+          return end >= 6 - TOL && end <= 9 + TOL ? pass() : fail(`Montage is ${end.toFixed(2)}s long`);
         },
       },
     ],
@@ -148,8 +145,8 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
     ],
     initialState: {
       clips: [
-        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'ch3-v1', duration: 8, linkedClipId: 'ch3-a1' }),
-        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'ch3-a1', duration: 8, linkedClipId: 'ch3-v1', volumeDb: -4 }),
+        createClipFromAsset(asset('asset-interview'), 'V1', 0, { id: 'ch3-v1', duration: 8, linkId: 'ch3-link' }),
+        createClipFromAsset(asset('asset-dialogue-a1'), 'A1', 0, { id: 'ch3-a1', duration: 8, linkId: 'ch3-link', volumeDb: -4 }),
         createClipFromAsset(asset('asset-music-bed'), 'A2', 0, { id: 'ch3-a2', duration: 8, volumeDb: 2, fadeIn: 0, fadeOut: 0 }),
       ],
       playhead: 1.5,
@@ -157,27 +154,37 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
     criteria: [
       {
         id: 'c3-dialogue',
-        label: 'Raise A1 Dialogue volume to +2 dB or higher',
-        check: (state) => {
-          const a1 = state.clips.find((c) => c.trackId === 'A1');
-          return Boolean(a1 && a1.volumeDb >= 2);
+        label: 'Raise the A1 dialogue clip to +2 dB or higher',
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch3-a1');
+          if (!segs.length || segs.some((c) => c.trackId !== 'A1')) return fail('The dialogue clip must stay on A1');
+          const low = segs.find((c) => c.volumeDb < 2);
+          return low ? fail(`Dialogue is at ${low.volumeDb.toFixed(1)} dB`) : pass();
         },
       },
       {
         id: 'c3-music',
-        label: 'Duck A2 Music volume to -16 dB or lower',
-        check: (state) => {
-          const a2 = state.clips.find((c) => c.trackId === 'A2');
-          return Boolean(a2 && a2.volumeDb <= -16);
+        label: 'Duck the A2 music clip to -16 dB or lower (but keep it audible, above -30 dB)',
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch3-a2');
+          if (!segs.length || segs.some((c) => c.trackId !== 'A2')) return fail('The music clip must stay on A2');
+          const bad = segs.find((c) => c.volumeDb > -16 || c.volumeDb < -30 || c.muted);
+          if (bad) return fail(`Music is at ${bad.volumeDb.toFixed(1)} dB`);
+          return doc.tracks.find((t) => t.id === 'A2')?.muted ? fail('A2 is muted — duck it, do not mute it') : pass();
         },
       },
       {
         id: 'c3-fade',
-        label: 'Add a Fade In (≥ 0.5s) to the A2 Music track',
-        check: (state) => {
-          const a2 = state.clips.find((c) => c.trackId === 'A2');
-          return Boolean(a2 && a2.fadeIn >= 0.5);
+        label: 'Add a Fade In of at least 0.5s to the start of the music',
+        check: ({ doc }) => {
+          const first = fromOrigin(doc, 'ch3-a2')[0];
+          return first && first.fadeIn >= 0.5 - EPS ? pass() : fail(`Music fade in is ${(first?.fadeIn ?? 0).toFixed(2)}s`);
         },
+      },
+      {
+        id: 'c3-timing',
+        label: 'Leave clip timing unchanged (mix only)',
+        check: (ctx) => timingUnchanged(ctx, ['ch3-v1', 'ch3-a1', 'ch3-a2']),
       },
     ],
   },
@@ -208,26 +215,34 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
     criteria: [
       {
         id: 'c4-title',
-        label: 'Place a Title clip on Track V2',
-        check: (state) => state.clips.some((c) => c.trackId === 'V2' && c.kind === 'title'),
+        label: 'Place a Title clip on Track V2 over the edit (at least 1s over the picture)',
+        check: ({ doc }) => {
+          const titles = onTrack(doc, 'V2').filter((c) => c.kind === 'title');
+          if (!titles.length) return fail('No title clip on V2');
+          const picEnd = Math.max(0, ...onTrack(doc, 'V1').map(clipEnd));
+          const overlaps = titles.some((t) => Math.min(clipEnd(t), picEnd) - Math.max(t.startTime, 0) >= 1 - EPS);
+          return overlaps ? pass() : fail('The title does not sit over the video');
+        },
       },
       {
         id: 'c4-title-edited',
         label: 'Customize the V2 Title headline text',
-        check: (state) =>
-          state.clips.some(
-            (c) =>
-              c.trackId === 'V2' &&
-              c.kind === 'title' &&
-              c.titleData &&
-              c.titleData.headline.trim().length > 0 &&
-              c.titleData.headline !== 'Sarah Jenkins'
-          ),
+        check: ({ doc }) =>
+          onTrack(doc, 'V2').some((c) => c.kind === 'title' && c.titleData && c.titleData.headline.trim().length > 0 && c.titleData.headline.trim() !== 'Sarah Jenkins')
+            ? pass()
+            : fail('Headline still reads "Sarah Jenkins" (or is empty)'),
       },
       {
         id: 'c4-dissolve',
-        label: 'Apply a Cross Dissolve transition to a V1 clip',
-        check: (state) => state.clips.some((c) => c.trackId === 'V1' && Boolean(c.transitionIn)),
+        label: 'Cross Dissolve sits on the cut between the interview and the Espresso shot',
+        check: ({ doc }) => {
+          const espresso = fromOrigin(doc, 'ch4-v2')[0];
+          const interview = fromOrigin(doc, 'ch4-v1');
+          if (!espresso || !interview.length) return fail('Keep both V1 clips on the timeline');
+          if (espresso.transitionIn?.type !== 'cross-dissolve') return fail('The Espresso clip has no Cross Dissolve at its head');
+          const cut = interview.find((c) => Math.abs(clipEnd(c) - espresso.startTime) <= TOL && c.trackId === espresso.trackId);
+          return cut ? pass() : fail('The dissolve is not on a cut — the Espresso clip must follow the interview with no gap');
+        },
       },
     ],
   },
@@ -259,25 +274,37 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
       {
         id: 'c5-exp',
         label: 'Lift Runner clip Exposure to +10 or higher',
-        check: (state) => {
-          const runner = state.clips.find((c) => c.assetId === 'asset-runner');
-          return Boolean(runner && runner.grade.exposure >= 10);
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch5-v1');
+          const low = segs.find((c) => c.grade.exposure < 10);
+          return segs.length && !low ? pass() : fail(`Runner exposure is ${(low ?? segs[0])?.grade.exposure ?? 'missing'}`);
         },
       },
       {
         id: 'c5-contrast',
         label: 'Increase Runner clip Contrast to +8 or higher',
-        check: (state) => {
-          const runner = state.clips.find((c) => c.assetId === 'asset-runner');
-          return Boolean(runner && runner.grade.contrast >= 8);
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch5-v1');
+          const low = segs.find((c) => c.grade.contrast < 8);
+          return segs.length && !low ? pass() : fail(`Runner contrast is ${(low ?? segs[0])?.grade.contrast ?? 'missing'}`);
         },
       },
       {
         id: 'c5-temp',
         label: 'Warm Runner clip Temperature to +12 or higher',
-        check: (state) => {
-          const runner = state.clips.find((c) => c.assetId === 'asset-runner');
-          return Boolean(runner && runner.grade.temperature >= 12);
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch5-v1');
+          const low = segs.find((c) => c.grade.temperature < 12);
+          return segs.length && !low ? pass() : fail(`Runner temperature is ${(low ?? segs[0])?.grade.temperature ?? 'missing'}`);
+        },
+      },
+      {
+        id: 'c5-reference',
+        label: 'Leave the Mountain reference shot ungraded',
+        check: ({ doc, initial }) => {
+          const before = initial.clips.find((c) => c.id === 'ch5-v2')!;
+          const changed = fromOrigin(doc, 'ch5-v2').some((c) => JSON.stringify(c.grade) !== JSON.stringify(before.grade));
+          return changed ? fail('The Mountain shot is the reference — grade the Runner to match it instead') : pass();
         },
       },
     ],
@@ -310,25 +337,33 @@ export const EDITING_CHALLENGES: EditingChallenge[] = [
       {
         id: 'c6-kf-enabled',
         label: 'Enable Keyframe Motion on the Mountain Drone clip',
-        check: (state) => {
-          const mtn = state.clips.find((c) => c.assetId === 'asset-mountain');
-          return Boolean(mtn && mtn.keyframes.enabled);
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch6-v2');
+          return segs.length && segs.every((c) => c.keyframes.enabled) ? pass() : fail('Keyframe Motion is off on the Mountain Drone clip');
         },
       },
       {
         id: 'c6-kf-zoom',
-        label: 'Set animated zoom delta (End Zoom ≥ Start Zoom + 0.12)',
-        check: (state) => {
-          const mtn = state.clips.find((c) => c.assetId === 'asset-mountain');
-          return Boolean(
-            mtn && mtn.keyframes.enabled && mtn.keyframes.endZoom >= mtn.keyframes.startZoom + 0.12
-          );
+        label: 'Push in: End Zoom ≥ 1.15x and at least 0.12 above Start Zoom',
+        check: ({ doc }) => {
+          const segs = fromOrigin(doc, 'ch6-v2');
+          const first = segs[0];
+          const last = segs[segs.length - 1];
+          if (!first?.keyframes.enabled) return fail('Enable Keyframe Motion first');
+          const ok = last.keyframes.endZoom >= 1.15 - EPS && last.keyframes.endZoom - first.keyframes.startZoom >= 0.12 - EPS;
+          return ok ? pass() : fail(`Zoom goes ${first.keyframes.startZoom.toFixed(2)}x → ${last.keyframes.endZoom.toFixed(2)}x`);
         },
       },
       {
         id: 'c6-v2-cutaway',
-        label: 'Stack a Video B-Roll cutaway clip onto Track V2',
-        check: (state) => state.clips.some((c) => c.trackId === 'V2' && c.kind === 'video'),
+        label: 'A B-Roll cutaway on V2 covers at least 1s of the interview',
+        check: ({ doc }) => {
+          const interview = fromOrigin(doc, 'ch6-v1');
+          const cutaways = onTrack(doc, 'V2').filter((c) => c.kind === 'video' && MEDIA_ASSETS.find((a) => a.id === c.assetId)?.bin === 'B-Roll');
+          if (!cutaways.length) return fail('No B-Roll video clip on V2');
+          const covered = cutaways.some((cw) => interview.some((iv) => Math.min(clipEnd(cw), clipEnd(iv)) - Math.max(cw.startTime, iv.startTime) >= 1 - EPS));
+          return covered ? pass() : fail('The cutaway is not above the interview');
+        },
       },
     ],
   },
