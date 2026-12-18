@@ -1,10 +1,19 @@
-import { OSProfile } from '../../types/editor';
+/**
+ * On-screen keyboard. Key codes are the canonical key names from commands/keys.ts, so a chord
+ * string like "Cmd+Shift+L" highlights exactly those caps. Modifier caps follow the selected OS
+ * (macOS: Ctrl · Opt · Cmd, Windows: Ctrl · Win · Alt) — Ctrl and Cmd are different keys on a Mac.
+ */
+import type { OSProfile } from '../../types/editor';
 
 interface OnScreenKeyboardProps {
-  activeKeys: string[]; // normalized uppercase/label strings e.g. ['Cmd', 'B']
-  targetKeys?: string[]; // keys to highlight as hint/learn preview
+  /** Canonical key names currently held (e.g. ['Cmd', 'B']). */
+  activeKeys: string[];
+  /** Canonical key names to hint (learn preview / correct answer). */
+  targetKeys?: string[];
+  /** Latched modifiers when answering with the mouse. */
+  latchedKeys?: string[];
   osProfile: OSProfile;
-  onVirtualKeyPress?: (keyLabel: string) => void;
+  onVirtualKeyPress?: (key: string) => void;
 }
 
 interface KeyDef {
@@ -13,142 +22,71 @@ interface KeyDef {
   width?: string;
 }
 
-export function OnScreenKeyboard({
-  activeKeys,
-  targetKeys = [],
-  osProfile,
-  onVirtualKeyPress,
-}: OnScreenKeyboardProps) {
-  const modLabel = osProfile === 'mac' ? 'Cmd' : 'Ctrl';
-  const altLabel = osProfile === 'mac' ? 'Opt' : 'Alt';
+const k = (code: string, width?: string, label = code): KeyDef => ({ code, width, label });
+
+export function OnScreenKeyboard({ activeKeys, targetKeys = [], latchedKeys = [], osProfile, onVirtualKeyPress }: OnScreenKeyboardProps) {
+  const mods: KeyDef[] =
+    osProfile === 'mac'
+      ? [k('Ctrl', 'w-14', 'Ctrl ⌃'), k('Opt', 'w-14', 'Opt ⌥'), k('Cmd', 'w-16', 'Cmd ⌘')]
+      : [k('Ctrl', 'w-14'), k('Win', 'w-12', 'Win'), k('Alt', 'w-14')];
 
   const rows: KeyDef[][] = [
-    [
-      { label: 'Esc', code: 'Esc', width: 'w-12' },
-      { label: 'F1', code: 'F1' },
-      { label: 'F2', code: 'F2' },
-      { label: 'F3', code: 'F3' },
-      { label: 'F4', code: 'F4' },
-      { label: 'F5', code: 'F5' },
-      { label: 'F6', code: 'F6' },
-      { label: 'F7', code: 'F7' },
-      { label: 'F8', code: 'F8' },
-      { label: 'F9', code: 'F9' },
-      { label: 'F10', code: 'F10' },
-      { label: 'F11', code: 'F11' },
-      { label: 'F12', code: 'F12' },
-    ],
-    [
-      { label: '1', code: '1' },
-      { label: '2', code: '2' },
-      { label: '3', code: '3' },
-      { label: '4', code: '4' },
-      { label: '5', code: '5' },
-      { label: '6', code: '6' },
-      { label: '7', code: '7' },
-      { label: '8', code: '8' },
-      { label: '9', code: '9' },
-      { label: '0', code: '0' },
-      { label: '-', code: '-' },
-      { label: '=', code: '=' },
-      { label: 'Backspace', code: 'Backspace', width: 'w-24' },
-    ],
-    [
-      { label: 'Tab', code: 'Tab', width: 'w-16' },
-      { label: 'Q', code: 'Q' },
-      { label: 'W', code: 'W' },
-      { label: 'E', code: 'E' },
-      { label: 'R', code: 'R' },
-      { label: 'T', code: 'T' },
-      { label: 'Y', code: 'Y' },
-      { label: 'U', code: 'U' },
-      { label: 'I', code: 'I' },
-      { label: 'O', code: 'O' },
-      { label: 'P', code: 'P' },
-      { label: '[', code: '[' },
-      { label: ']', code: ']' },
-      { label: '\\', code: '\\', width: 'w-14' },
-    ],
-    [
-      { label: 'Caps', code: 'Caps', width: 'w-18' },
-      { label: 'A', code: 'A' },
-      { label: 'S', code: 'S' },
-      { label: 'D', code: 'D' },
-      { label: 'F', code: 'F' },
-      { label: 'G', code: 'G' },
-      { label: 'H', code: 'H' },
-      { label: 'J', code: 'J' },
-      { label: 'K', code: 'K' },
-      { label: 'L', code: 'L' },
-      { label: ';', code: ';' },
-      { label: "'", code: "'" },
-      { label: 'Enter', code: 'Enter', width: 'w-22' },
-    ],
-    [
-      { label: 'Shift', code: 'Shift', width: 'w-24' },
-      { label: 'Z', code: 'Z' },
-      { label: 'X', code: 'X' },
-      { label: 'C', code: 'C' },
-      { label: 'V', code: 'V' },
-      { label: 'B', code: 'B' },
-      { label: 'N', code: 'N' },
-      { label: 'M', code: 'M' },
-      { label: ',', code: ',' },
-      { label: '.', code: '.' },
-      { label: '/', code: '/' },
-      { label: 'Shift', code: 'Shift', width: 'w-24' },
-    ],
-    [
-      { label: osProfile === 'mac' ? 'Ctrl' : 'Ctrl', code: osProfile === 'win' ? 'Ctrl' : 'Control', width: 'w-16' },
-      { label: altLabel, code: altLabel, width: 'w-16' },
-      { label: modLabel, code: modLabel, width: 'w-20' },
-      { label: 'Space', code: 'Space', width: 'flex-1 max-w-[260px]' },
-      { label: 'Left', code: 'Left', width: 'w-12' },
-      { label: 'Right', code: 'Right', width: 'w-12' },
-    ],
+    [k('Esc', 'w-12'), ...Array.from({ length: 12 }, (_, i) => k(`F${i + 1}`))],
+    [...'1234567890'.split('').map((c) => k(c)), k('-'), k('='), k('Backspace', 'w-24', osProfile === 'mac' ? 'Delete ⌫' : 'Backspace')],
+    [k('Tab', 'w-16'), ...'QWERTYUIOP'.split('').map((c) => k(c)), k('['), k(']'), k('\\', 'w-14')],
+    [k('Caps', 'w-18'), ...'ASDFGHJKL'.split('').map((c) => k(c)), k(';'), k("'"), k('Enter', 'w-22')],
+    [k('Shift', 'w-24'), ...'ZXCVBNM'.split('').map((c) => k(c)), k(','), k('.'), k('/'), k('Shift', 'w-24')],
+    [...mods, k('Space', 'flex-1 max-w-[260px]'), ...[...mods].reverse().slice(0, 2)],
+  ];
+  const nav: KeyDef[][] = [
+    [k('Delete', 'w-14', osProfile === 'mac' ? 'Del ⌦' : 'Delete'), k('Home', 'w-14'), k('PageUp', 'w-14', 'PgUp')],
+    [k('End', 'w-14'), k('PageDown', 'w-14', 'PgDn')],
+    [k('Up', 'w-10', '↑')],
+    [k('Left', 'w-10', '←'), k('Down', 'w-10', '↓'), k('Right', 'w-10', '→')],
   ];
 
-  const isMatch = (list: string[], code: string) =>
-    list.some((k) => {
-      const n = k.toLowerCase();
-      const c = code.toLowerCase();
-      if (n === 'cmd' || n === 'ctrl') {
-        return c === 'cmd' || c === 'ctrl';
-      }
-      if (n === 'opt' || n === 'alt') {
-        return c === 'opt' || c === 'alt';
-      }
-      return n === c;
-    });
+  const cap = (def: KeyDef, idx: string) => {
+    const pressed = activeKeys.includes(def.code);
+    const latched = latchedKeys.includes(def.code);
+    const targeted = targetKeys.includes(def.code);
+    return (
+      <button
+        key={idx}
+        type="button"
+        tabIndex={-1}
+        aria-label={def.code}
+        aria-pressed={pressed || latched}
+        onClick={() => onVirtualKeyPress?.(def.code)}
+        className={`h-9 ${def.width ?? 'w-10'} px-1.5 rounded border text-[11px] font-mono font-medium transition-all duration-100 flex items-center justify-center cursor-pointer whitespace-nowrap ${
+          pressed || latched
+            ? 'bg-[#E5734A] border-[#F59E0B] text-[#111214] translate-y-[1px]'
+            : targeted
+              ? 'bg-[#263547] border-[#38BDF8] text-[#E0F2FE]'
+              : 'bg-[#1D2026] border-[#2D323B] text-[#C4C9D4] hover:border-[#444B57] hover:text-white'
+        }`}
+      >
+        {def.label}
+      </button>
+    );
+  };
 
   return (
     <div className="bg-[#141619] border border-[#262930] rounded-lg p-3 select-none overflow-x-auto">
-      <div className="min-w-[660px] space-y-1.5">
-        {rows.map((row, rIdx) => (
-          <div key={rIdx} className="flex items-center justify-center gap-1.5">
-            {row.map((keyDef, kIdx) => {
-              const pressed = isMatch(activeKeys, keyDef.code);
-              const targeted = isMatch(targetKeys, keyDef.code);
-
-              return (
-                <button
-                  key={`${rIdx}-${kIdx}`}
-                  type="button"
-                  onClick={() => onVirtualKeyPress?.(keyDef.code)}
-                  className={`h-9 ${keyDef.width ?? 'w-10'} px-2 rounded border text-[11px] font-mono font-medium transition-all duration-100 flex items-center justify-center cursor-pointer ${
-                    pressed
-                      ? 'bg-[#E5734A] border-[#F59E0B] text-[#111214] translate-y-[1px]'
-                      : targeted
-                        ? 'bg-[#263547] border-[#38BDF8] text-[#E0F2FE]'
-                        : 'bg-[#1D2026] border-[#2D323B] text-[#C4C9D4] hover:border-[#444B57] hover:text-white'
-                  }`}
-                >
-                  {keyDef.label}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+      <div className="min-w-[860px] flex gap-4 justify-center">
+        <div className="space-y-1.5">
+          {rows.map((row, r) => (
+            <div key={r} className="flex items-center justify-center gap-1.5">
+              {row.map((def, i) => cap(def, `${r}-${i}`))}
+            </div>
+          ))}
+        </div>
+        <div className="space-y-1.5 flex flex-col justify-between">
+          {nav.map((row, r) => (
+            <div key={r} className="flex items-center justify-center gap-1.5">
+              {row.map((def, i) => cap(def, `n${r}-${i}`))}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

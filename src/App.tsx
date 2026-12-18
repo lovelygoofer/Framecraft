@@ -1,106 +1,75 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TopNav } from './components/TopNav';
-import { SimulatorView } from './components/SimulatorView';
+import { SimulatorView, type ChallengeAttemptResult } from './components/SimulatorView';
 import { ShortcutLabView } from './components/ShortcutLabView';
 import { DemonstrationsView } from './components/DemonstrationsView';
 import { ChallengesView } from './components/ChallengesView';
 import { ProgressView } from './components/ProgressView';
+import type { EditingChallenge, NavSection, OSProfile, PracticeArea, SoftwareId, TimelinePreset, UserProgress, VisualDemonstration } from './types/editor';
+import { LocalStorageProgressRepository, type ProgressRepository } from './persistence/repository';
 import {
-  EditingChallenge,
-  EditorState,
-  NavSection,
-  OSProfile,
-  SoftwareId,
-  TimelineClip,
-  UserProgress,
-  VisualDemonstration,
-} from './types/editor';
-import {
-  loadProgress,
-  recordShortcutAttempt,
-  resetAllProgress,
-  saveProgress,
-  setOSProfile,
-} from './utils/storage';
+  addPracticeTime, markDemoCompleted, recordChallengeAttempt, recordShortcutAttempt, resetProgress,
+  setCustomMapping, setOSProfile, setSkipIntro, setSoftwareVersion,
+} from './persistence/progress';
+import { resolveVersion } from './commands/software';
+import { usePracticeTimer } from './persistence/practiceTime';
+
+/** Counts active time in sections that don't track their own. */
+function PracticeTimer({ area, onFlush }: { area: PracticeArea; onFlush: (area: PracticeArea, s: number) => void }) {
+  usePracticeTimer(area, onFlush);
+  return null;
+}
+
+/** Replace with a cloud implementation of ProgressRepository; nothing else changes. */
+const localRepository = new LocalStorageProgressRepository();
+const repository: ProgressRepository = localRepository;
+
+const SAVE_DEBOUNCE_MS = 300;
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('simulator');
   const [software, setSoftware] = useState<SoftwareId>('davinci');
-  const [progress, setProgress] = useState<UserProgress>(() => loadProgress());
+  const [progress, setProgress] = useState<UserProgress>(() => localRepository.loadSync().progress);
+
+  // Persist after state changes (never inside state updaters). Debounced; flushed on unload.
+  const latest = useRef(progress);
+  const firstRender = useRef(true);
+  useEffect(() => {
+    latest.current = progress;
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    const id = window.setTimeout(() => void repository.save(progress), SAVE_DEBOUNCE_MS);
+    return () => window.clearTimeout(id);
+  }, [progress]);
+  useEffect(() => {
+    const flush = () => void repository.save(latest.current);
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, []);
 
   const [activeChallenge, setActiveChallenge] = useState<EditingChallenge | null>(null);
-  const [demoPreset, setDemoPreset] = useState<{
-    clips: TimelineClip[];
-    playhead: number;
-    markers?: EditorState['markers'];
-  } | null>(null);
+  const [demoPreset, setDemoPreset] = useState<TimelinePreset | null>(null);
+  /** Changes whenever the simulator must load a different timeline (remounts it). */
+  const [simulatorSession, setSimulatorSession] = useState(0);
+  const [shortcutModeRequest, setShortcutModeRequest] = useState<{ mode: 'learn' | 'drill' | 'test'; prioritizeMissed: boolean; nonce: number }>({
+    mode: 'learn',
+    prioritizeMissed: false,
+    nonce: 0,
+  });
 
-  const [shortcutModeRequest, setShortcutModeRequest] = useState<{
-    mode: 'learn' | 'drill' | 'test';
-    prioritizeMissed: boolean;
-    nonce: number;
-  }>({ mode: 'learn', prioritizeMissed: false, nonce: 0 });
+  const version = resolveVersion(software, progress.softwareVersions[software]);
 
-  const handleChangeOS = (os: OSProfile) => {
-    setProgress((prev) => setOSProfile(prev, os));
-  };
-
-  const handleRecordShortcut = (shortcutId: string, isCorrect: boolean, responseMs: number) => {
-    setProgress((prev) => recordShortcutAttempt(prev, shortcutId, isCorrect, responseMs));
-  };
-
-  const handleSaveCustomMapping = (shortcutId: string, keys: string[]) => {
-    setProgress((prev) => {
-      const nextMappings = { ...prev.customMappings };
-      if (keys.length === 0) {
-        delete nextMappings[shortcutId];
-      } else {
-        const existing = nextMappings[shortcutId] ?? { macKeys: keys, winKeys: keys };
-        nextMappings[shortcutId] =
-          prev.osProfile === 'mac'
-            ? { ...existing, macKeys: keys }
-            : { ...existing, winKeys: keys };
-      }
-      const next = { ...prev, customMappings: nextMappings };
-      saveProgress(next);
-      return next;
-    });
-  };
-
-  const handleCompleteChallenge = (challengeId: string, score: number, shortcutsUsed: number) => {
-    setProgress((prev) => {
-      const next: UserProgress = {
-        ...prev,
-        completedChallenges: {
-          ...prev.completedChallenges,
-          [challengeId]: {
-            score,
-            completedAt: Date.now(),
-            shortcutsUsed,
-          },
-        },
-      };
-      saveProgress(next);
-      return next;
-    });
-  };
-
-  const handleMarkDemoCompleted = (demoId: string) => {
-    setProgress((prev) => {
-      if (prev.completedDemos.includes(demoId)) return prev;
-      const next: UserProgress = {
-        ...prev,
-        completedDemos: [...prev.completedDemos, demoId],
-      };
-      saveProgress(next);
-      return next;
-    });
-  };
+  const onChangeOS = (os: OSProfile) => setProgress((p) => setOSProfile(p, os));
+  const onPracticeTime = useCallback((area: PracticeArea, seconds: number) => setProgress((p) => addPracticeTime(p, area, seconds)), []);
+  const onChallengeAttempt = (id: string, r: ChallengeAttemptResult) => setProgress((p) => recordChallengeAttempt(p, id, r));
 
   const handleStartChallenge = (challenge: EditingChallenge) => {
     setDemoPreset(null);
     setActiveChallenge(challenge);
     setSoftware(challenge.software);
+    setSimulatorSession((n) => n + 1);
     setActiveSection('simulator');
   };
 
@@ -108,6 +77,7 @@ export default function App() {
     setActiveChallenge(null);
     setDemoPreset(demo.simulatorPreset);
     setSoftware(demo.software);
+    setSimulatorSession((n) => n + 1);
     setActiveSection('simulator');
   };
 
@@ -118,44 +88,36 @@ export default function App() {
 
   return (
     <div className="min-h-screen h-screen flex flex-col bg-[#111214] text-[#E6E8EC] overflow-hidden">
-      <TopNav
-        activeSection={activeSection}
-        onNavigate={(section) => setActiveSection(section)}
-        onQuickDrill={handleQuickDrill}
-      />
+      <TopNav activeSection={activeSection} onNavigate={setActiveSection} onQuickDrill={handleQuickDrill} />
 
-      {/* Mobile compact nav bar for narrow screens */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden flex items-center gap-1 px-3 py-1.5 bg-[#16181C] border-b border-[#262930] overflow-x-auto shrink-0"
-      >
-        {(['simulator', 'shortcuts', 'demonstrations', 'challenges', 'progress'] as NavSection[]).map(
-          (sec) => (
-            <button
-              key={sec}
-              type="button"
-              onClick={() => setActiveSection(sec)}
-              className={`px-2.5 py-1 text-xs font-medium rounded capitalize whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === sec ? 'bg-[#E5734A] text-[#111214]' : 'text-[#9AA1AC]'
-              }`}
-            >
-              {sec}
-            </button>
-          )
-        )}
+      <nav aria-label="Mobile navigation" className="md:hidden flex items-center gap-1 px-3 py-1.5 bg-[#16181C] border-b border-[#262930] overflow-x-auto shrink-0">
+        {(['simulator', 'shortcuts', 'demonstrations', 'challenges', 'progress'] as NavSection[]).map((sec) => (
+          <button key={sec} type="button" onClick={() => setActiveSection(sec)}
+            className={`px-2.5 py-1 text-xs font-medium rounded capitalize whitespace-nowrap shrink-0 cursor-pointer ${activeSection === sec ? 'bg-[#E5734A] text-[#111214]' : 'text-[#9AA1AC]'}`}>
+            {sec}
+          </button>
+        ))}
       </nav>
 
       <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {activeSection === 'simulator' && (
           <SimulatorView
+            key={simulatorSession}
             software={software}
             onChangeSoftware={setSoftware}
+            version={version}
+            onChangeVersion={(v) => setProgress((p) => setSoftwareVersion(p, software, v))}
             osProfile={progress.osProfile}
-            onChangeOS={handleChangeOS}
+            onChangeOS={onChangeOS}
+            customMappings={progress.customMappings}
             activeChallenge={activeChallenge}
             initialPreset={demoPreset}
-            onExitChallenge={() => setActiveChallenge(null)}
-            onCompleteChallenge={handleCompleteChallenge}
+            onExitChallenge={() => {
+              setActiveChallenge(null);
+              setSimulatorSession((n) => n + 1);
+            }}
+            onChallengeAttempt={onChallengeAttempt}
+            onPracticeTime={onPracticeTime}
           />
         )}
 
@@ -164,41 +126,32 @@ export default function App() {
             key={shortcutModeRequest.nonce}
             software={software}
             onChangeSoftware={setSoftware}
+            version={version}
             osProfile={progress.osProfile}
-            onChangeOS={handleChangeOS}
+            onChangeOS={onChangeOS}
             progress={progress}
             initialMode={shortcutModeRequest.mode}
             prioritizeMissed={shortcutModeRequest.prioritizeMissed}
-            onRecordAttempt={handleRecordShortcut}
-            onSaveCustomMapping={handleSaveCustomMapping}
+            onRecordAttempt={(id, correct, ms) => setProgress((p) => recordShortcutAttempt(p, id, correct, ms))}
+            onSetCustomMapping={(id, os, chord) => setProgress((p) => setCustomMapping(p, id, os, chord))}
+            onPracticeTime={onPracticeTime}
           />
         )}
 
+        {activeSection === 'demonstrations' && <PracticeTimer area="demonstrations" onFlush={onPracticeTime} />}
         {activeSection === 'demonstrations' && (
           <DemonstrationsView
             progress={progress}
-            onToggleSkipIntro={() =>
-              setProgress((prev) => {
-                const next = { ...prev, skipIntro: !prev.skipIntro };
-                saveProgress(next);
-                return next;
-              })
-            }
-            onMarkDemoCompleted={handleMarkDemoCompleted}
+            onToggleSkipIntro={() => setProgress((p) => setSkipIntro(p, !p.skipIntro))}
+            onMarkDemoCompleted={(id) => setProgress((p) => markDemoCompleted(p, id))}
             onPracticeInSimulator={handlePracticeDemo}
           />
         )}
 
-        {activeSection === 'challenges' && (
-          <ChallengesView progress={progress} onStartChallenge={handleStartChallenge} />
-        )}
+        {activeSection === 'challenges' && <ChallengesView progress={progress} onStartChallenge={handleStartChallenge} />}
 
         {activeSection === 'progress' && (
-          <ProgressView
-            progress={progress}
-            onDrillMissed={handleQuickDrill}
-            onResetProgress={() => setProgress(resetAllProgress())}
-          />
+          <ProgressView progress={progress} onDrillMissed={handleQuickDrill} onResetProgress={() => setProgress((p) => resetProgress(p))} />
         )}
       </main>
     </div>
