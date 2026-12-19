@@ -20,7 +20,7 @@ export interface TimelineTrackAreaProps {
   onFocusClip?: (clipId: string) => void;
   onScrub: (time: number) => void;
   onSelectClip: (clipId: string | null, additive: boolean) => void;
-  /** Begin a drag of `clipId`; pass `clipIds` (e.g. the selection) to drag a group. */
+  /** Begin a drag of `clipId`. The reducer drags the whole selection when `clipId` is selected; `clipIds` overrides the set. */
   onMoveBegin: (clipId: string, clipIds?: string[]) => void;
   onMoveUpdate: (rawDelta: number) => void;
   onTrimBegin: (clipId: string, edge: TrimEdge) => void;
