@@ -18,7 +18,8 @@ export interface TimelineTrackAreaProps {
   engine: PlaybackEngine;
   onScrub: (time: number) => void;
   onSelectClip: (clipId: string | null, additive: boolean) => void;
-  onMoveBegin: (clipId: string) => void;
+  /** Begin a drag of `clipId`; pass `clipIds` (e.g. the selection) to drag a group. */
+  onMoveBegin: (clipId: string, clipIds?: string[]) => void;
   onMoveUpdate: (rawDelta: number) => void;
   onTrimBegin: (clipId: string, edge: TrimEdge) => void;
   onTrimUpdate: (rawEdgeTime: number) => void;

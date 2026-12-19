@@ -9,7 +9,11 @@
  *   View state (tool, snapping, linked selection, zoom) and the playhead are not undoable,
  *   matching Resolve.
  * - Drags are transactions: `*Begin` captures the base document, `*Update` recomputes from the
- *   base (no history), `gestureEnd` commits ONE undo step (and resolves overwrites).
+ *   base (no history), `gestureEnd` commits ONE undo step (and resolves overwrites) — or none if
+ *   nothing actually moved. Only `gestureEnd` commits. `gestureCancel`, Undo, or any other
+ *   document action arriving mid-gesture CANCELS it (base restored, no history), so an
+ *   incomplete drag can never be committed by accident. View actions (zoom, snapping, tool,
+ *   linked selection) leave the gesture running; the gesture keeps the options it began with.
  * - Continuous inspector edits carry a `coalesceKey`; consecutive edits with the same key within
  *   COALESCE_MS form one undo step (one slider drag = one undo).
  * - Pure selection changes do not create undo steps (but are restored by undo).
@@ -44,8 +48,9 @@ export const HISTORY_LIMIT = 200;
 export const COALESCE_MS = 1500;
 
 export type Gesture =
+  /** `clipIds`: everything that moves (requested clips + link partners, locked tracks excluded). */
   | { kind: 'move'; base: EditorDocument; clipIds: string[] }
-  | { kind: 'trim'; base: EditorDocument; clipId: string; edge: TrimEdge };
+  | { kind: 'trim'; base: EditorDocument; clipId: string; edge: TrimEdge; linked: boolean; ripple: boolean };
 
 export interface EditorStore {
   doc: EditorDocument;
@@ -69,7 +74,12 @@ export type EditorAction =
   | { type: 'split'; time: number; clipIds?: string[] }
   | { type: 'delete'; ripple: boolean }
   | { type: 'nudge'; frames: number }
-  | { type: 'moveBegin'; clipId: string }
+  /**
+   * Start dragging. `clipId` is the clip under the pointer. `clipIds` (optional) is the full set
+   * to drag — pass the current selection when the grabbed clip is part of it. Link partners are
+   * added when Linked Selection is on; clips on locked tracks never move.
+   */
+  | { type: 'moveBegin'; clipId: string; clipIds?: string[] }
   | { type: 'moveUpdate'; rawDelta: number; playhead: number }
   | { type: 'trimBegin'; clipId: string; edge: TrimEdge }
   | { type: 'trimUpdate'; rawEdgeTime: number; playhead: number }
@@ -104,28 +114,66 @@ function record(s: EditorStore, r: OpResult, coalesce?: { key: string; at: numbe
   return withNotice({ ...s, doc: r.doc, past, future: [], coalesce: coalesce ?? null }, r.message);
 }
 
+/** Actions that may arrive while a gesture is running without ending it. */
+const GESTURE_SAFE: ReadonlySet<EditorAction['type']> = new Set([
+  'moveUpdate',
+  'trimUpdate',
+  'gestureEnd',
+  'gestureCancel',
+  'setZoom',
+  'toggleSnapping',
+  'setTool',
+  'toggleLinkedSelection',
+]);
+
+/** Restore the pre-gesture document. Never records history. */
+function cancelGesture(s: EditorStore): EditorStore {
+  return s.gesture ? { ...s, doc: s.gesture.base, gesture: null } : s;
+}
+
+/**
+ * The document a document-changing action will operate on: an open gesture is cancelled first,
+ * so this is the gesture's base document. Commands use it to pre-check an edit
+ * (e.g. whether a source edit will succeed before moving the playhead).
+ */
+export function committedDoc(store: EditorStore): EditorDocument {
+  return store.gesture ? store.gesture.base : store.doc;
+}
+
 /** Apply without history (selection changes). */
 const apply = (s: EditorStore, r: OpResult): EditorStore => (r.changed ? { ...s, doc: r.doc } : withNotice(s, r.message));
+
+/** Same clip geometry (what a gesture can change). */
+const sameGeometry = (a: EditorDocument, b: EditorDocument) =>
+  a.clips.length === b.clips.length &&
+  a.clips.every((c, i) => {
+    const o = b.clips[i];
+    return c === o || (c.id === o.id && c.trackId === o.trackId && c.startTime === o.startTime && c.duration === o.duration && c.sourceIn === o.sourceIn);
+  });
 
 function endGesture(s: EditorStore): EditorStore {
   const g = s.gesture;
   if (!g) return s;
-  const ended = { ...s, gesture: null };
-  if (s.doc === g.base) return ended;
+  // Nothing moved (a click, or dragged away and back): no undo step.
+  if (s.doc === g.base || sameGeometry(s.doc, g.base)) return { ...s, doc: g.base, gesture: null };
   let doc = s.doc;
   if (g.kind === 'move') {
     const r = resolveOverwrites(doc, new Set(g.clipIds));
     doc = r.doc;
   }
-  return { ...ended, doc, past: [...s.past, g.base].slice(-HISTORY_LIMIT), future: [], coalesce: null };
+  return { ...s, gesture: null, doc, past: [...s.past, g.base].slice(-HISTORY_LIMIT), future: [], coalesce: null };
 }
 
 const snapThreshold = (s: EditorStore) => SNAP_THRESHOLD_PX / s.view.zoomPxPerSec;
 
 export function editorReducer(state: EditorStore, action: EditorAction): EditorStore {
-  // Any non-gesture action first commits an in-progress gesture so history stays consistent.
-  const gestureActions = ['moveUpdate', 'trimUpdate', 'gestureEnd', 'gestureCancel', 'setZoom'];
-  const s = state.gesture && !gestureActions.includes(action.type) ? endGesture(state) : state;
+  if (state.gesture && !GESTURE_SAFE.has(action.type)) {
+    // Undo during a drag means "abandon the drag": cancel it and stop there.
+    if (action.type === 'undo') return cancelGesture(state);
+    // Any other document action cancels the incomplete gesture, then runs on the base document.
+    return editorReducer(cancelGesture(state), action);
+  }
+  const s = state;
   const { doc, view } = s;
   const linked = view.linkedSelection;
 
@@ -145,7 +193,8 @@ export function editorReducer(state: EditorStore, action: EditorAction): EditorS
     }
 
     case 'moveBegin': {
-      const ids = [...moveSet(doc, [action.clipId], linked)];
+      const requested = [...new Set([action.clipId, ...(action.clipIds ?? [])])].filter((id) => doc.clips.some((c) => c.id === id));
+      const ids = [...moveSet(doc, requested, linked)];
       if (!ids.length) return withNotice(s, 'Track is locked');
       return { ...s, gesture: { kind: 'move', base: doc, clipIds: ids } };
     }
@@ -153,6 +202,8 @@ export function editorReducer(state: EditorStore, action: EditorAction): EditorS
     case 'moveUpdate': {
       const g = s.gesture;
       if (!g || g.kind !== 'move') return s;
+      // Sub-frame pointer jitter is not a move (and must not snap the clip somewhere).
+      if (Math.abs(action.rawDelta) < FRAME / 2) return s.doc === g.base ? s : { ...s, doc: g.base };
       const moving = g.base.clips.filter((c) => g.clipIds.includes(c.id));
       const delta = view.snapping
         ? snapMoveDelta(moving, action.rawDelta, collectSnapTargets(g.base, { playhead: action.playhead, excludeIds: new Set(g.clipIds) }), snapThreshold(s))
@@ -165,17 +216,17 @@ export function editorReducer(state: EditorStore, action: EditorAction): EditorS
       const clip = doc.clips.find((c) => c.id === action.clipId);
       if (!clip) return s;
       if (doc.tracks.find((t) => t.id === clip.trackId)?.locked) return withNotice(s, 'Track is locked');
-      return { ...s, gesture: { kind: 'trim', base: doc, clipId: action.clipId, edge: action.edge } };
+      return { ...s, gesture: { kind: 'trim', base: doc, clipId: action.clipId, edge: action.edge, linked, ripple: view.activeTool === 'trim' } };
     }
 
     case 'trimUpdate': {
       const g = s.gesture;
       if (!g || g.kind !== 'trim') return s;
-      const exclude = new Set((linked ? linkGroup(g.base, g.clipId) : []).map((c) => c.id).concat(g.clipId));
+      const exclude = new Set((g.linked ? linkGroup(g.base, g.clipId) : []).map((c) => c.id).concat(g.clipId));
       const t = view.snapping
         ? snapValue(action.rawEdgeTime, collectSnapTargets(g.base, { playhead: action.playhead, excludeIds: exclude }), snapThreshold(s)).value
         : action.rawEdgeTime;
-      const r = trimEdge(g.base, g.clipId, g.edge, t, { linked, ripple: view.activeTool === 'trim' });
+      const r = trimEdge(g.base, g.clipId, g.edge, t, { linked: g.linked, ripple: g.ripple });
       return { ...s, doc: r.doc };
     }
 
@@ -183,7 +234,7 @@ export function editorReducer(state: EditorStore, action: EditorAction): EditorS
       return endGesture(s);
 
     case 'gestureCancel':
-      return s.gesture ? { ...s, doc: s.gesture.base, gesture: null } : s;
+      return cancelGesture(s);
 
     case 'trimToTime':
       return record(s, trimToTime(doc, action.edge, action.time, { linked, ripple: action.ripple, clipIds: doc.selectedClipIds }));

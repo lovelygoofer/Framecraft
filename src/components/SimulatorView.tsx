@@ -21,7 +21,7 @@ import type {
 } from '../types/editor';
 import { getAsset, getDefaultSandboxClips, MEDIA_ASSETS } from '../data/mediaAssets';
 import { createStore, editorReducer } from '../engine/editorReducer';
-import { createDocument, FRAME, sequenceEnd } from '../engine/model';
+import { createDocument, FRAME, primaryClip, sequenceEnd } from '../engine/model';
 import { canRun, getCommand, type CommandContext, type CommandId, type SourceSelection } from '../commands/registry';
 import { buildKeymap, primaryChord } from '../commands/keymap';
 import { displayChord, reservedReason } from '../commands/keys';
@@ -174,7 +174,11 @@ export function SimulatorView(props: SimulatorViewProps) {
         flash({ keys, label: check.reason, tone: 'warn' });
         return;
       }
-      cmd.run(ctx);
+      const outcome = cmd.run(ctx);
+      if (outcome && !outcome.ok) {
+        flash({ keys, label: outcome.reason, tone: 'warn' });
+        return;
+      }
       usedCommands.current.add(id);
       if (opts.via) keyboardBindingsUsed.current.add(opts.via.id);
       flash({ keys, label: opts.via?.label ?? cmd.label, tone: 'info' });
@@ -210,7 +214,8 @@ export function SimulatorView(props: SimulatorViewProps) {
   };
 
   // ---- Derived ------------------------------------------------------------------------------
-  const selectedClip = doc.clips.find((c) => doc.selectedClipIds.includes(c.id)) ?? null;
+  // Inspector target: the clicked clip, even when Linked Selection also selected its partners.
+  const selectedClip = primaryClip(doc);
   const bindingLabel = (id: CommandId, text: string) => {
     const k = shortcutFor(id);
     return k ? `${text} (${k})` : text;
@@ -452,7 +457,7 @@ export function SimulatorView(props: SimulatorViewProps) {
           engine={engine}
           onScrub={seekTo}
           onSelectClip={(clipId, additive) => dispatch({ type: 'select', clipId, additive })}
-          onMoveBegin={(clipId) => dispatch({ type: 'moveBegin', clipId })}
+          onMoveBegin={(clipId, clipIds) => dispatch({ type: 'moveBegin', clipId, clipIds })}
           onMoveUpdate={(rawDelta) => dispatch({ type: 'moveUpdate', rawDelta, playhead: engine.getTime() })}
           onTrimBegin={(clipId, edge) => dispatch({ type: 'trimBegin', clipId, edge })}
           onTrimUpdate={(rawEdgeTime) => dispatch({ type: 'trimUpdate', rawEdgeTime, playhead: engine.getTime() })}
