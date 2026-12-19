@@ -103,7 +103,7 @@ comparisons use `EPS`. Never store an unquantised time in a document.
 | Blade click | Splits the clicked clip (+ linked partners) at the clicked frame. |
 | Delete (lift) | Removes clips, leaves a gap. |
 | Ripple delete | Removes clips and closes the gap on every affected track (merged intervals, so deleting overlapping ranges on V1 and A1 shifts each once). Unaffected/locked tracks do not move. |
-| Move (drag/nudge) | Moves the requested clips (a drag may carry the whole selection) plus their link partners when Linked Selection is on; locked tracks never move. All clips move by one delta, clamped so none goes before 0. When dropped, the moved clips overwrite what they land on (see §5 for links). Drag and nudge of the same set give identical results. |
+| Move (drag/nudge) | Moves the requested clips (grabbing a selected clip drags the whole selection) plus their link partners when Linked Selection is on; locked tracks never move. All clips move by one delta, clamped so none goes before 0. When dropped, the moved clips overwrite what they land on (see §5 for links). Drag and nudge of the same set give identical results. |
 | Trim | Limited by the media's source range (`sourceIn ≥ 0`, `sourceIn + duration ≤ maxDuration`), the minimum length (1 frame) and — without ripple — the neighbouring clip. Titles are not source-bounded. Trim tool = ripple trim. |
 | Insert (F9) | Splits all unlocked tracks at the playhead and pushes everything right (keeps sync). |
 | Overwrite (F10) | Replaces the range on the target track(s); links are repaired as in §5. A refused edit (locked track, empty range, wrong track kind) changes nothing and does not move the playhead. |

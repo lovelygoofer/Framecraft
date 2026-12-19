@@ -346,3 +346,156 @@ describe('gesture cancellation', () => {
     expect(s.past).toHaveLength(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Integration with the timeline UI (TimelineTrackArea, GAS 50638fa). These helpers replay the
+// exact action sequence its pointer handlers dispatch, so a change on either side that breaks
+// multi-clip dragging fails here.
+// ---------------------------------------------------------------------------------------------
+
+/** Pointer down on a clip, as TimelineTrackArea dispatches it (no modifier). */
+function pointerDown(s: EditorStore, clipId: string): { s: EditorStore; collapseOnClick: boolean } {
+  const alreadySelected = s.doc.selectedClipIds.includes(clipId);
+  const collapseOnClick = alreadySelected && s.doc.selectedClipIds.length > 1;
+  // Already selected: the UI only moves its focus hint (no action). Otherwise it selects first.
+  if (!alreadySelected) s = editorReducer(s, { type: 'select', clipId, additive: false });
+  s = editorReducer(s, { type: 'moveBegin', clipId });
+  return { s, collapseOnClick };
+}
+
+/** Pointer up: gestureEnd, then (click without drag on a multi-selection) collapse to the clip. */
+function pointerUp(s: EditorStore, clipId: string, moved: boolean, collapseOnClick: boolean): EditorStore {
+  s = editorReducer(s, { type: 'gestureEnd' });
+  if (!moved && collapseOnClick) s = editorReducer(s, { type: 'select', clipId, additive: false });
+  return s;
+}
+
+const shiftClick = (s: EditorStore, clipId: string) => editorReducer(s, { type: 'select', clipId, additive: true });
+const dragBy = (s: EditorStore, clipId: string, dx: number) => {
+  const down = pointerDown(s, clipId);
+  const moved = editorReducer(down.s, { type: 'moveUpdate', rawDelta: dx, playhead: 0 });
+  return pointerUp(moved, clipId, true, down.collapseOnClick);
+};
+
+describe('timeline UI dispatch sequence: multi-selection drag', () => {
+  const montage = (view = {}) => createStore(montageDoc(), { snapping: false, ...view });
+
+  it('grabbing any clip of a multi-selection moves every selected clip by the same delta', () => {
+    let s = shiftClick(shiftClick(montage(), 'c1'), 'c3');
+    s = dragBy(s, 'c3', 1.5);
+    expect([byId(s.doc, 'c1').startTime, byId(s.doc, 'c2').startTime, byId(s.doc, 'c3').startTime]).toEqual([1.5, 5.5, 9.5]);
+    expect(s.past).toHaveLength(1);
+    expect(s.doc.selectedClipIds.sort()).toEqual(['c1', 'c3']); // selection survives the drag
+    expectIntact(s.doc);
+  });
+
+  it('the whole group move is one undo step and undo restores every clip', () => {
+    let s = shiftClick(shiftClick(montage(), 'c1'), 'c3');
+    const before = s.doc;
+    s = dragBy(s, 'c1', 2);
+    s = editorReducer(s, { type: 'undo' });
+    expect(s.doc).toBe(before);
+    s = editorReducer(s, { type: 'redo' });
+    expect(byId(s.doc, 'c1').startTime).toBe(2);
+  });
+
+  it('grabbing an unselected clip replaces the selection and moves only that clip', () => {
+    let s = shiftClick(shiftClick(montage(), 'c1'), 'c3');
+    s = dragBy(s, 'c2', 10);
+    expect(byId(s.doc, 'c1').startTime).toBe(0);
+    expect(byId(s.doc, 'c3').startTime).toBe(8);
+    expect(byId(s.doc, 'c2').startTime).toBe(14);
+    expect(s.doc.selectedClipIds).toEqual(['c2']);
+  });
+
+  it('a click without movement on a multi-selection creates no undo step and collapses the selection', () => {
+    let s = shiftClick(shiftClick(montage(), 'c1'), 'c3');
+    const clipsBefore = s.doc.clips;
+    const down = pointerDown(s, 'c3');
+    s = pointerUp(down.s, 'c3', false, down.collapseOnClick);
+    expect(s.past).toHaveLength(0);
+    expect(s.doc.clips).toBe(clipsBefore);
+    expect(s.doc.selectedClipIds).toEqual(['c3']);
+    expect(s.doc.primaryClipId).toBe('c3');
+  });
+
+  it('sub-threshold jitter on a multi-selection creates no undo step', () => {
+    let s = shiftClick(shiftClick(createStore(montageDoc()), 'c1'), 'c3'); // snapping on
+    const down = pointerDown(s, 'c1');
+    s = editorReducer(down.s, { type: 'moveUpdate', rawDelta: FRAME / 4, playhead: 0 });
+    s = pointerUp(s, 'c1', true, down.collapseOnClick);
+    expect(s.past).toHaveLength(0);
+    expect(s.doc.clips.map((c) => c.startTime)).toEqual([0, 4, 8]);
+  });
+
+  it('Linked Selection on: partners of every selected clip move with the group', () => {
+    let s = createStore(interviewDoc(), { snapping: false });
+    s = shiftClick(shiftClick(s, 'v'), 't'); // v brings its linked a
+    expect(s.doc.selectedClipIds.sort()).toEqual(['a', 't', 'v']);
+    s = dragBy(s, 't', 1);
+    expect([byId(s.doc, 'v').startTime, byId(s.doc, 'a').startTime, byId(s.doc, 't').startTime, byId(s.doc, 'm').startTime]).toEqual([1, 1, 2, 0]);
+    expectIntact(s.doc);
+  });
+
+  it('Linked Selection off: only the selected members move, partners stay', () => {
+    let s = createStore(interviewDoc(), { snapping: false, linkedSelection: false });
+    s = shiftClick(shiftClick(s, 'v'), 't');
+    s = dragBy(s, 'v', 1);
+    expect([byId(s.doc, 'v').startTime, byId(s.doc, 'a').startTime, byId(s.doc, 't').startTime]).toEqual([1, 0, 2]);
+  });
+
+  it('selected clips on a locked track never move; the rest of the group still does', () => {
+    let s = createStore(interviewDoc(), { snapping: false });
+    s = shiftClick(shiftClick(s, 'v'), 't');
+    s = editorReducer(s, { type: 'toggleTrackFlag', trackId: 'V2', flag: 'locked' });
+    s = editorReducer(s, { type: 'toggleTrackFlag', trackId: 'A1', flag: 'locked' });
+    s = dragBy(s, 'v', 2);
+    expect(byId(s.doc, 'v').startTime).toBe(2);
+    expect(byId(s.doc, 't').startTime).toBe(1); // locked V2
+    expect(byId(s.doc, 'a').startTime).toBe(0); // locked A1 partner
+    expect(s.past.length).toBe(3); // two lock toggles + one move
+  });
+
+  it('dropping a group resolves overwrites for every moved clip', () => {
+    const d0 = createDocument({
+      playhead: 0,
+      clips: [
+        clip('asset-city', 'V1', 0, 4, { id: 'p' }),
+        clip('asset-coffee', 'V1', 6, 4, { id: 'q' }),
+        clip('asset-title-lower', 'V2', 0, 2, { id: 'r' }),
+        clip('asset-title-lower', 'V2', 4, 4, { id: 's2' }),
+      ],
+    });
+    let s = shiftClick(shiftClick(createStore(d0, { snapping: false }), 'p'), 'r');
+    s = dragBy(s, 'p', 3); // p → 3–7 over q; r → 3–5 over s2
+    expectIntact(s.doc);
+    expect(lane(s.doc, 'V1').map((c) => [c.id, c.startTime, clipEnd(c)])).toEqual([['p', 3, 7], ['q', 7, 10]]);
+    expect(lane(s.doc, 'V2').map((c) => [c.id, c.startTime, clipEnd(c)])).toEqual([['r', 3, 5], ['s2', 5, 8]]);
+    expect(s.past).toHaveLength(1);
+    expect(editorReducer(s, { type: 'undo' }).doc.clips).toEqual(d0.clips);
+  });
+
+  it('Escape (or window blur) mid-drag cancels the whole group: nothing moved, no undo step', () => {
+    let s = shiftClick(shiftClick(montage(), 'c1'), 'c3');
+    const before = s.doc;
+    const down = pointerDown(s, 'c1');
+    s = editorReducer(down.s, { type: 'moveUpdate', rawDelta: 3, playhead: 0 });
+    expect(byId(s.doc, 'c3').startTime).toBe(11); // live preview moved both
+    s = editorReducer(s, { type: 'gestureCancel' });
+    expect(s.doc).toBe(before);
+    expect(s.gesture).toBeNull();
+    // The UI clears its drag state; any stray events afterwards are no-ops.
+    s = run(s, { type: 'moveUpdate', rawDelta: 5, playhead: 0 }, { type: 'gestureEnd' });
+    expect(s.doc).toBe(before);
+    expect(s.past).toHaveLength(0);
+  });
+
+  it('the moving set is fixed at pointer down (toggling Linked Selection mid-drag changes nothing)', () => {
+    let s = createStore(interviewDoc(), { snapping: false });
+    s = shiftClick(s, 'v');
+    const down = pointerDown(s, 'v');
+    s = run(down.s, { type: 'toggleLinkedSelection' }, { type: 'moveUpdate', rawDelta: 1, playhead: 0 });
+    s = pointerUp(s, 'v', true, down.collapseOnClick);
+    expect([byId(s.doc, 'v').startTime, byId(s.doc, 'a').startTime]).toEqual([1, 1]);
+  });
+});

@@ -75,9 +75,13 @@ export type EditorAction =
   | { type: 'delete'; ripple: boolean }
   | { type: 'nudge'; frames: number }
   /**
-   * Start dragging. `clipId` is the clip under the pointer. `clipIds` (optional) is the full set
-   * to drag — pass the current selection when the grabbed clip is part of it. Link partners are
-   * added when Linked Selection is on; clips on locked tracks never move.
+   * Start dragging. `clipId` is the clip under the pointer.
+   * - `clipIds` given: exactly those clips (plus `clipId`) are dragged.
+   * - otherwise: if `clipId` is selected, the WHOLE selection is dragged (multi-clip drag);
+   *   if not, only `clipId`. This is derived from the selection at the time the reducer
+   *   processes the action, so a `select` dispatched just before in the same pointer event is
+   *   already taken into account (a component's own copy of the selection would be stale).
+   * Link partners are added when Linked Selection is on; clips on locked tracks never move.
    */
   | { type: 'moveBegin'; clipId: string; clipIds?: string[] }
   | { type: 'moveUpdate'; rawDelta: number; playhead: number }
@@ -193,7 +197,8 @@ export function editorReducer(state: EditorStore, action: EditorAction): EditorS
     }
 
     case 'moveBegin': {
-      const requested = [...new Set([action.clipId, ...(action.clipIds ?? [])])].filter((id) => doc.clips.some((c) => c.id === id));
+      const group = action.clipIds ?? (doc.selectedClipIds.includes(action.clipId) ? doc.selectedClipIds : []);
+      const requested = [...new Set([action.clipId, ...group])].filter((id) => doc.clips.some((c) => c.id === id));
       const ids = [...moveSet(doc, requested, linked)];
       if (!ids.length) return withNotice(s, 'Track is locked');
       return { ...s, gesture: { kind: 'move', base: doc, clipIds: ids } };
