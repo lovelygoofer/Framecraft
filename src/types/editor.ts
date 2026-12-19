@@ -134,6 +134,12 @@ export interface EditorDocument {
   inPoint: number | null;
   outPoint: number | null;
   selectedClipIds: string[];
+  /**
+   * The clip the user clicked most recently (the Inspector target). Always one of
+   * `selectedClipIds`, or null when nothing is selected. With Linked Selection a click selects the
+   * whole link group, but only the clicked clip becomes primary. Read it with `primaryClip(doc)`.
+   */
+  primaryClipId: string | null;
   /** Monotonic counter used for deterministic id generation inside the reducer. */
   seq: number;
 }

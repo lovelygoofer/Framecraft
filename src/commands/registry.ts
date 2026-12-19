@@ -6,8 +6,8 @@
  * command exists, so it can never teach something the simulator cannot do (enforced by tests).
  */
 import type { EditorDocument, MediaAsset, ShortcutCategory } from '../types/editor';
-import type { EditorAction, EditorStore } from '../engine/editorReducer';
-import { sourceEditTime, type SourceEditMode } from '../engine/operations';
+import { committedDoc, type EditorAction, type EditorStore } from '../engine/editorReducer';
+import { editFromSource, type SourceEditMode } from '../engine/operations';
 import { clipEnd, EPS, FRAME, quantize, sequenceEnd, TIMELINE_FPS } from '../engine/model';
 
 /** Playback controls the commands need. Implemented by src/media/PlaybackEngine. */
@@ -66,8 +66,15 @@ export interface CommandDefinition {
   repeatable?: boolean;
   /** What the learner sees in the interface. */
   visualEffect: string;
-  run(ctx: CommandContext): void;
+  /**
+   * Execute the command. Return `{ ok: false, reason }` when it is known up front that the command
+   * cannot do anything: the caller then shows `reason` as a warning and does not count the command
+   * as used. Returning nothing means "dispatched" (the reducer reports its own notices).
+   */
+  run(ctx: CommandContext): CommandOutcome | void;
 }
+
+export type CommandOutcome = { ok: true } | { ok: false; reason: string };
 
 const MAX_SHUTTLE = 4;
 
@@ -80,14 +87,20 @@ function editPoints(doc: EditorDocument): number[] {
   return [...pts].sort((a, b) => a - b);
 }
 
-const sourceEdit = (mode: SourceEditMode) => (ctx: CommandContext) => {
-  if (!ctx.source) return;
+/**
+ * Source edits change the document AND the playhead. The edit is evaluated first, on exactly the
+ * document the reducer will use, so a refused edit (locked track, empty range, wrong track kind…)
+ * leaves the playhead where it is and reports the engine's reason.
+ */
+const sourceEdit = (mode: SourceEditMode) => (ctx: CommandContext): CommandOutcome => {
+  if (!ctx.source) return { ok: false, reason: REQUIREMENT_MESSAGES.sourceRange };
   const t = ctx.transport.getTime();
-  const at = sourceEditTime(ctx.store.doc, ctx.source, mode, t);
-  const len = quantize(ctx.source.sourceOut - ctx.source.sourceIn);
+  const outcome = editFromSource(committedDoc(ctx.store), ctx.source, mode, t);
+  if (!outcome.changed) return { ok: false, reason: outcome.message ?? 'This edit is not possible here' };
   ctx.dispatch({ type: 'sourceEdit', mode, edit: ctx.source, time: t });
   // Playhead goes to the end of the new clip (Resolve behaviour).
-  ctx.transport.seek(at + len);
+  ctx.transport.seek(outcome.endTime);
+  return { ok: true };
 };
 
 const COMMAND_LIST: CommandDefinition[] = [
@@ -158,6 +171,8 @@ const REQUIREMENT_MESSAGES: Record<ContextRequirement, string> = {
   redoHistory: 'Nothing to redo',
 };
 
+const EMPTY_SOURCE_RANGE = 'Source In/Out range is empty — mark an In point before the Out point';
+
 /** Check a command's context requirements. */
 export function canRun(cmd: CommandDefinition, ctx: Pick<CommandContext, 'store' | 'transport' | 'source'>): { ok: true } | { ok: false; reason: string } {
   const { doc } = ctx.store;
@@ -166,10 +181,10 @@ export function canRun(cmd: CommandDefinition, ctx: Pick<CommandContext, 'store'
     const ok =
       r === 'selection' ? doc.selectedClipIds.length > 0
       : r === 'clipUnderPlayhead' ? doc.clips.some((c) => t > c.startTime + EPS && t < clipEnd(c) - EPS)
-      : r === 'sourceRange' ? Boolean(ctx.source && ctx.source.sourceOut - ctx.source.sourceIn >= FRAME)
+      : r === 'sourceRange' ? Boolean(ctx.source && quantize(ctx.source.sourceOut - ctx.source.sourceIn) >= FRAME - EPS)
       : r === 'undoHistory' ? ctx.store.past.length > 0
       : ctx.store.future.length > 0;
-    if (!ok) return { ok: false, reason: REQUIREMENT_MESSAGES[r] };
+    if (!ok) return { ok: false, reason: r === 'sourceRange' && ctx.source ? EMPTY_SOURCE_RANGE : REQUIREMENT_MESSAGES[r] };
   }
   return { ok: true };
 }

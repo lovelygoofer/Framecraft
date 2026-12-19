@@ -41,8 +41,9 @@ describe('undo / redo restores the exact document', () => {
       expect(s.doc.tracks).toEqual(snapshots[i].tracks);
     }
     // Fully undone: identical to the start, except the (non-undoable) selection made in step 1.
-    expect({ ...s.doc, selectedClipIds: [] }).toEqual(s0.doc);
+    expect({ ...s.doc, selectedClipIds: [], primaryClipId: null }).toEqual(s0.doc);
     expect(s.doc.selectedClipIds.sort()).toEqual(['a', 'v']);
+    expect(s.doc.primaryClipId).toBe('v');
     expect(editorReducer(s, { type: 'undo' }).notice?.text).toMatch(/Nothing to undo/);
 
     for (let i = 0; i < committed; i++) s = editorReducer(s, { type: 'redo' });
@@ -115,10 +116,13 @@ describe('gestures and coalescing', () => {
     expect(byId(s.doc, 'c1').grade.exposure).toBe(0);
   });
 
-  it('starting another action mid-gesture commits the gesture first', () => {
-    const s = run(createStore(montageDoc(), { snapping: false }), { type: 'moveBegin', clipId: 'c1' }, { type: 'moveUpdate', rawDelta: 20, playhead: 0 }, { type: 'addMarker', time: 1 });
+  it('another document action mid-gesture cancels the gesture instead of committing it', () => {
+    const base = montageDoc();
+    const s = run(createStore(base, { snapping: false }), { type: 'moveBegin', clipId: 'c1' }, { type: 'moveUpdate', rawDelta: 20, playhead: 0 }, { type: 'addMarker', time: 1 });
     expect(s.gesture).toBeNull();
-    expect(s.past).toHaveLength(2);
+    expect(s.doc.clips).toBe(base.clips); // the drag left no trace
+    expect(s.past).toHaveLength(1); // only the marker
+    expect(s.doc.markers).toHaveLength(1);
     expectValid(s.doc);
   });
 });

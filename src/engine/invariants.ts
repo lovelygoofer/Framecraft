@@ -22,6 +22,8 @@ export interface InvariantViolation {
     | 'transition-too-long'
     | 'fades-too-long'
     | 'dangling-selection'
+    | 'primary-not-selected'
+    | 'link-orphaned'
     | 'marker-invalid'
     | 'marks-invalid';
   message: string;
@@ -77,6 +79,11 @@ export function validateDocument(doc: EditorDocument): InvariantViolation[] {
   for (const id of doc.selectedClipIds)
     if (!ids.has(id)) v.push({ code: 'dangling-selection', message: `Selected clip ${id} does not exist`, clipIds: [id] });
 
+  if (doc.primaryClipId !== null && !doc.selectedClipIds.includes(doc.primaryClipId))
+    v.push({ code: 'primary-not-selected', message: `Primary clip ${doc.primaryClipId} is not selected`, clipIds: [doc.primaryClipId] });
+  if (doc.primaryClipId === null && doc.selectedClipIds.length > 0)
+    v.push({ code: 'primary-not-selected', message: 'Clips are selected but there is no primary clip' });
+
   const markerIds = new Set<string>();
   for (const m of doc.markers) {
     if (m.time < -EPS || markerIds.has(m.id)) v.push({ code: 'marker-invalid', message: `Marker ${m.id} invalid` });
@@ -91,4 +98,33 @@ export function validateDocument(doc: EditorDocument): InvariantViolation[] {
 export function assertValid(doc: EditorDocument): void {
   const v = validateDocument(doc);
   if (v.length) throw new Error(`Timeline invariant violated:\n${v.map((x) => ` - ${x.message}`).join('\n')}`);
+}
+
+/**
+ * Link integrity after overwrites. An "orphan" is an UNLINKED clip Q that is still in sync with a
+ * linked clip X — Q sits on the track of X's partner P, is a piece of the same shot as P
+ * (`originClipId`) at the same sync offset (startTime − sourceIn), and overlaps X in time — yet
+ * is not linked to X. Example: the right half of a picture overwritten in the middle while the
+ * sound stayed linked to the left half only. Moving X would then silently desync Q.
+ *
+ * Every overwrite (move drop, nudge, Overwrite, Place on Top) keeps this empty. It is not part of
+ * validateDocument() because the user may deliberately create this state: with Linked Selection
+ * off, razoring only the picture leaves the sound linked to one half.
+ */
+export function linkIntegrityViolations(doc: EditorDocument): InvariantViolation[] {
+  const v: InvariantViolation[] = [];
+  const origin = (c: EditorDocument['clips'][number]) => c.originClipId ?? c.id;
+  for (const x of doc.clips) {
+    if (!x.linkId) continue;
+    for (const p of doc.clips) {
+      if (p.linkId !== x.linkId || p.trackId === x.trackId) continue;
+      for (const q of doc.clips) {
+        if (q.trackId !== p.trackId || q.linkId !== undefined || origin(q) !== origin(p)) continue;
+        if (Math.abs(q.startTime - q.sourceIn - (p.startTime - p.sourceIn)) > EPS) continue;
+        if (q.startTime < clipEnd(x) - EPS && clipEnd(q) > x.startTime + EPS)
+          v.push({ code: 'link-orphaned', message: `${q.id} is in sync with ${x.id} but not linked to it (${x.id} is linked to ${p.id})`, clipIds: [x.id, p.id, q.id] });
+      }
+    }
+  }
+  return v;
 }

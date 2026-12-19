@@ -68,6 +68,21 @@ export function clipAt(doc: EditorDocument, trackId: TrackId, t: number): Timeli
   return doc.clips.find((c) => c.trackId === trackId && t >= c.startTime - EPS && t < clipEnd(c) - EPS);
 }
 
+/**
+ * The Inspector target: the primary clip when it is selected, else the first selected clip
+ * (documents created before `primaryClipId` existed), else null.
+ */
+export function primaryClip(doc: EditorDocument): TimelineClip | null {
+  const id = doc.primaryClipId && doc.selectedClipIds.includes(doc.primaryClipId) ? doc.primaryClipId : doc.selectedClipIds[0];
+  return (id && doc.clips.find((c) => c.id === id)) || null;
+}
+
+/** Keep `primaryClipId` consistent with a new selection: prefer `preferred`, then the old primary. */
+export function reconcilePrimary(selected: string[], preferred: string | null | undefined): string | null {
+  if (preferred && selected.includes(preferred)) return preferred;
+  return selected[0] ?? null;
+}
+
 export function sequenceEnd(doc: EditorDocument): number {
   return doc.clips.reduce((max, c) => Math.max(max, clipEnd(c)), 0);
 }
@@ -122,6 +137,7 @@ export function createDocument(preset: TimelinePreset, tracks: TrackState[] = DE
     inPoint: null,
     outPoint: null,
     selectedClipIds: [],
+    primaryClipId: null,
     seq: 1000,
   };
 }

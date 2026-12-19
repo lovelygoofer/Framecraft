@@ -22,6 +22,7 @@ import {
   originOf,
   pruneLinkGroups,
   quantize,
+  reconcilePrimary,
   tailHandle,
   trackKindAccepts,
 } from './model';
@@ -61,7 +62,8 @@ function commit(doc: EditorDocument, clips: TimelineClip[], patch: Partial<Edito
   const pruned = pruneLinkGroups(clips);
   const ids = new Set(pruned.map((c) => c.id));
   const selected = (patch.selectedClipIds ?? doc.selectedClipIds).filter((id) => ids.has(id));
-  return { doc: { ...doc, ...patch, clips: pruned, selectedClipIds: selected }, changed: true };
+  const primaryClipId = reconcilePrimary(selected, 'primaryClipId' in patch ? patch.primaryClipId : doc.primaryClipId);
+  return { doc: { ...doc, ...patch, clips: pruned, selectedClipIds: selected, primaryClipId }, changed: true };
 }
 
 function interpolateKeyframes(c: TimelineClip, a: number, b: number): TimelineClip['keyframes'] {
@@ -210,14 +212,45 @@ export function deleteClips(doc: EditorDocument, ids: string[], opts: DeleteOpti
 // Overwrite carving (used by move commit and overwrite edits)
 // ---------------------------------------------------------------------------------------------
 
-/** Remove the range [start, end) from every clip on `trackId` except `keep`. */
+/** A linked clip that an overwrite cut into two remnants (left keeps the id and the link). */
+interface CarveSplit {
+  linkId: string;
+  rightId: string;
+  /** Timeline time where the right remnant starts (end of the overwritten range). */
+  end: number;
+}
+
+/**
+ * Overwrite [start, end) on `trackId`: remove that range from every clip on the track except
+ * `keep`, then repair link groups (see `relinkCarvedGroups`).
+ *
+ * Remnants of a linked clip:
+ * - left-only (tail overwritten) / right-only (head overwritten): the remnant keeps its link; its
+ *   partners keep their full length (they now extend under the new material, like an L/J-cut);
+ * - two-sided (middle overwritten): both remnants stay linked, each to its own partners.
+ */
 export function carveRange(
   clips: TimelineClip[],
   trackId: TrackId,
   start: number,
   end: number,
   gen: IdGen,
-  keep: Set<string> = new Set()
+  keep: Set<string> = new Set(),
+  isLocked: (c: TimelineClip) => boolean = () => false
+): TimelineClip[] {
+  const splits: CarveSplit[] = [];
+  const carved = carveTrack(clips, trackId, start, end, gen, keep, splits);
+  return relinkCarvedGroups(carved, splits, gen, (c) => isLocked(c) || keep.has(c.id));
+}
+
+function carveTrack(
+  clips: TimelineClip[],
+  trackId: TrackId,
+  start: number,
+  end: number,
+  gen: IdGen,
+  keep: Set<string>,
+  splits: CarveSplit[]
 ): TimelineClip[] {
   const out: TimelineClip[] = [];
   for (const c of clips) {
@@ -232,6 +265,7 @@ export function carveRange(
       const [left, rest] = cutClip(c, start, gen.next('seg'));
       const [, right] = cutClip(rest, end, gen.next('seg'));
       out.push(left, { ...right, linkId: undefined });
+      if (c.linkId) splits.push({ linkId: c.linkId, rightId: right.id, end: right.startTime });
       continue;
     }
     if (!coversHead) {
@@ -240,6 +274,43 @@ export function carveRange(
       const off = quantize(end - c.startTime);
       out.push(clampClipExtras({ ...c, startTime: c.startTime + off, sourceIn: c.sourceIn + off, duration: quantize(c.duration - off), fadeIn: 0, transitionIn: undefined }));
     }
+  }
+  return out;
+}
+
+/**
+ * After a two-sided carve, a link group would otherwise end up with the left remnant still linked
+ * to partners that run on under (and past) the overwrite, and an unlinked right remnant whose
+ * picture/sound now has no partner. For every such group:
+ * - the right remnants form a new link group;
+ * - each partner that was not carved itself is cut at the right remnant's start: the part before
+ *   stays with the left remnant (extending under the new material, like an L-cut), the part
+ *   after joins the right remnant's group. Partners entirely after that point move groups whole;
+ * - if a partner straddling that point cannot be cut (locked track, or itself being moved), the
+ *   link cannot be kept truthfully, so the whole group is unlinked.
+ * The audio/picture itself never changes: partner cuts are seamless (same source, contiguous).
+ */
+function relinkCarvedGroups(clips: TimelineClip[], splits: CarveSplit[], gen: IdGen, cannotCut: (c: TimelineClip) => boolean): TimelineClip[] {
+  let out = clips;
+  const groups = new Map<string, CarveSplit[]>();
+  for (const sp of splits) groups.set(sp.linkId, [...(groups.get(sp.linkId) ?? []), sp]);
+  for (const [linkId, group] of groups) {
+    const rightIds = new Set(group.map((g) => g.rightId));
+    const at = quantize(Math.max(...group.map((g) => g.end)));
+    const partners = out.filter((c) => c.linkId === linkId && clipEnd(c) > at + EPS);
+    if (partners.some((p) => strictlyInside(p, at) && cannotCut(p))) {
+      out = out.map((c) => (c.linkId === linkId ? { ...c, linkId: undefined } : c));
+      continue;
+    }
+    const rightLink = gen.next('link');
+    const next: TimelineClip[] = [];
+    for (const c of out) {
+      if (rightIds.has(c.id)) next.push({ ...c, linkId: rightLink });
+      else if (c.linkId !== linkId || clipEnd(c) <= at + EPS) next.push(c);
+      else if (strictlyInside(c, at)) next.push(...cutClip(c, at, gen.next('seg'), rightLink));
+      else next.push({ ...c, linkId: rightLink });
+    }
+    out = next;
   }
   return out;
 }
@@ -276,7 +347,8 @@ export function moveClips(doc: EditorDocument, ids: string[], delta: number, opt
   let clips = doc.clips.map((c) => (moves && set.has(c.id) ? { ...c, startTime: quantize(c.startTime + d) } : c));
   const gen = idGen(doc);
   if (opts.overwrite) {
-    for (const m of clips.filter((c) => set.has(c.id))) clips = carveRange(clips, m.trackId, m.startTime, clipEnd(m), gen, set);
+    const locked = (c: TimelineClip) => isTrackLocked(doc, c.trackId);
+    for (const m of clips.filter((c) => set.has(c.id))) clips = carveRange(clips, m.trackId, m.startTime, clipEnd(m), gen, set, locked);
   }
   if (!moves && clips.length === doc.clips.length && clips.every((c, i) => c === doc.clips[i])) return unchanged(doc);
   return commit(doc, clips, { seq: gen.seq });
@@ -478,7 +550,7 @@ export function editFromSource(doc: EditorDocument, edit: SourceEdit, mode: Sour
     clips = cutMany(clips, straddling, t, gen);
     clips = clips.map((c) => (!isTrackLocked(doc, c.trackId) && c.startTime >= t - EPS ? { ...c, startTime: quantize(c.startTime + len) } : c));
   } else {
-    for (const p of placements) clips = carveRange(clips, p.track, t, t + len, gen);
+    for (const p of placements) clips = carveRange(clips, p.track, t, t + len, gen, new Set(), (c) => isTrackLocked(doc, c.trackId));
   }
 
   const linkId = placements.length > 1 ? gen.next('link') : undefined;
@@ -493,7 +565,7 @@ export function editFromSource(doc: EditorDocument, edit: SourceEdit, mode: Sour
       maxDuration: p.asset.kind === 'title' ? Math.max(p.asset.duration, srcOut) : p.asset.duration,
     });
   });
-  const res = commit(doc, [...clips, ...created], { seq: gen.seq, selectedClipIds: created.map((c) => c.id) });
+  const res = commit(doc, [...clips, ...created], { seq: gen.seq, selectedClipIds: created.map((c) => c.id), primaryClipId: created[0].id });
   return { ...res, endTime: t + len };
 }
 
@@ -574,8 +646,14 @@ export function toggleTrackFlag(doc: EditorDocument, trackId: TrackId, flag: 'mu
   return { doc: { ...doc, tracks: doc.tracks.map((t) => (t.id === trackId ? { ...t, [flag]: !t[flag] } : t)) }, changed: true };
 }
 
+/**
+ * Click selection. The clicked clip becomes the primary (Inspector) clip; with Linked Selection
+ * its link partners are selected too. Shift/Cmd-click toggles the clicked clip's group; when the
+ * primary is toggled off, the primary falls back to the first remaining selected clip.
+ */
 export function selectClip(doc: EditorDocument, clipId: string | null, opts: { additive: boolean; linked: boolean }): OpResult {
-  if (clipId === null) return doc.selectedClipIds.length ? { doc: { ...doc, selectedClipIds: [] }, changed: true } : unchanged(doc);
+  if (clipId === null)
+    return doc.selectedClipIds.length || doc.primaryClipId !== null ? { doc: { ...doc, selectedClipIds: [], primaryClipId: null }, changed: true } : unchanged(doc);
   const clip = doc.clips.find((c) => c.id === clipId);
   if (!clip || isTrackLocked(doc, clip.trackId)) return unchanged(doc);
   const group = opts.linked ? linkGroup(doc, clipId).map((c) => c.id) : [clipId];
@@ -584,11 +662,16 @@ export function selectClip(doc: EditorDocument, clipId: string | null, opts: { a
     const already = doc.selectedClipIds.includes(clipId);
     next = already ? doc.selectedClipIds.filter((id) => !group.includes(id)) : [...new Set([...doc.selectedClipIds, ...group])];
   } else next = group;
-  if (next.length === doc.selectedClipIds.length && next.every((id, i) => id === doc.selectedClipIds[i])) return unchanged(doc);
-  return { doc: { ...doc, selectedClipIds: next }, changed: true };
+  const primary = reconcilePrimary(next, next.includes(clipId) ? clipId : doc.primaryClipId);
+  const same = next.length === doc.selectedClipIds.length && next.every((id, i) => id === doc.selectedClipIds[i]);
+  if (same && primary === doc.primaryClipId) return unchanged(doc);
+  return { doc: { ...doc, selectedClipIds: next, primaryClipId: primary }, changed: true };
 }
 
 export function selectAll(doc: EditorDocument): OpResult {
   const ids = doc.clips.filter((c) => !isTrackLocked(doc, c.trackId)).map((c) => c.id);
-  return { doc: { ...doc, selectedClipIds: ids }, changed: ids.length !== doc.selectedClipIds.length };
+  const primary = reconcilePrimary(ids, doc.primaryClipId);
+  const same = ids.length === doc.selectedClipIds.length && ids.every((id) => doc.selectedClipIds.includes(id));
+  if (same && primary === doc.primaryClipId) return unchanged(doc);
+  return { doc: { ...doc, selectedClipIds: ids, primaryClipId: primary }, changed: true };
 }

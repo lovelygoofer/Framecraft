@@ -7,6 +7,7 @@ import { canonicalChord, chordFromEvent, foreignModifiers, isDisruptiveDefault, 
 import { buildPracticeQueue, mulberry32, practiceReducer, startSession, summarize } from './practice';
 import { createStore, editorReducer, type EditorAction } from '../engine/editorReducer';
 import { montageDoc } from '../test/fixtures';
+import { getAsset } from '../data/mediaAssets';
 import type { OSProfile } from '../types/editor';
 
 const ev = (p: Partial<KeyEventLike>): KeyEventLike => ({ key: '', code: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...p });
@@ -243,5 +244,94 @@ describe('keyboard focus filtering', () => {
     expect(isTypingTarget(el('INPUT', { type: 'range' }))).toBe(false);
     expect(isTypingTarget(el('BUTTON'))).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe('source edits only move the playhead when they succeed', () => {
+  const city = () => ({ asset: getAsset('asset-city'), sourceIn: 0, sourceOut: 2 });
+
+  function harness(store = createStore(montageDoc()), time = 2, source: CommandContext['source'] = city()) {
+    const h = {
+      store,
+      time,
+      seeks: [] as number[],
+      dispatched: [] as EditorAction[],
+      ctx: null as unknown as CommandContext,
+    };
+    h.ctx = {
+      get store() {
+        return h.store;
+      },
+      dispatch: (a: EditorAction) => {
+        h.dispatched.push(a);
+        h.store = editorReducer(h.store, a);
+      },
+      transport: {
+        getTime: () => h.time,
+        getRate: () => 0,
+        play() {},
+        pause() {},
+        togglePlay() {},
+        seek: (t: number) => {
+          h.seeks.push(t);
+          h.time = t;
+        },
+      },
+      source,
+      ui: { zoomToFit() {} },
+    };
+    return h;
+  }
+
+  it('a successful overwrite moves the playhead to the end of the new clip', () => {
+    const h = harness();
+    expect(getCommand('edit.overwrite').run(h.ctx)).toEqual({ ok: true });
+    expect(h.seeks).toEqual([4]);
+    expect(h.store.past).toHaveLength(1);
+  });
+
+  it('append moves the playhead to the end of the appended clip', () => {
+    const h = harness();
+    getCommand('edit.append').run(h.ctx);
+    expect(h.seeks).toEqual([14]); // montage ends at 12
+  });
+
+  it('a locked target track: no edit, no playhead move, the engine reason is reported', () => {
+    const h = harness(editorReducer(createStore(montageDoc()), { type: 'toggleTrackFlag', trackId: 'V1', flag: 'locked' }));
+    const before = h.store;
+    for (const id of ['edit.overwrite', 'edit.insert', 'edit.append'] as const) {
+      expect(getCommand(id).run(h.ctx)).toEqual({ ok: false, reason: 'Track V1 is locked' });
+    }
+    expect(h.seeks).toEqual([]);
+    expect(h.time).toBe(2);
+    expect(h.dispatched).toEqual([]);
+    expect(h.store).toBe(before);
+  });
+
+  it('an empty or reversed source range is refused by canRun with a specific reason, and by run itself', () => {
+    for (const range of [{ sourceIn: 3, sourceOut: 3 }, { sourceIn: 3, sourceOut: 1 }, { sourceIn: 3, sourceOut: 3 + 1 / 60 }]) {
+      const h = harness(undefined, 2, { asset: getAsset('asset-city'), ...range });
+      const check = canRun(getCommand('edit.overwrite'), h.ctx);
+      expect(check.ok).toBe(false);
+      expect(!check.ok && check.reason).toMatch(/range is empty/);
+      expect(getCommand('edit.overwrite').run(h.ctx)).toEqual({ ok: false, reason: 'Source In/Out range is empty' });
+      expect(h.seeks).toEqual([]);
+    }
+  });
+
+  it('no source loaded: refused without moving the playhead', () => {
+    const h = harness(undefined, 2, null);
+    expect(getCommand('edit.insert').run(h.ctx)).toMatchObject({ ok: false });
+    expect(canRun(getCommand('edit.insert'), h.ctx)).toEqual({ ok: false, reason: 'Load a clip in the Source Viewer first' });
+    expect(h.seeks).toEqual([]);
+  });
+
+  it('a mid-drag source edit is judged on the document the reducer will use', () => {
+    const h = harness(editorReducer(createStore(montageDoc(), { snapping: false }), { type: 'moveBegin', clipId: 'c1' }));
+    h.store = editorReducer(h.store, { type: 'moveUpdate', rawDelta: 30, playhead: 0 });
+    expect(getCommand('edit.append').run(h.ctx)).toEqual({ ok: true });
+    expect(h.seeks).toEqual([14]); // the drag (which would end at 34 s) was cancelled, not committed
+    expect(h.store.gesture).toBeNull();
+    expect(h.store.past).toHaveLength(1);
   });
 });

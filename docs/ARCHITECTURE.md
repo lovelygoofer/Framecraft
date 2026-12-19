@@ -64,7 +64,12 @@ documents are immutable and structurally shared, snapshots are cheap and restora
 selection). Rules:
 - Pointer gestures (`moveBegin/moveUpdate/gestureEnd`, `trimBegin/trimUpdate/gestureEnd`) are
   one undo step. Updates are always computed from the gesture's base document, so dragging is
-  reversible and never accumulates rounding error. `gestureCancel` (Esc) restores the base.
+  reversible and never accumulates rounding error.
+- Only `gestureEnd` commits a gesture, and only if the clips actually changed (a click, sub-frame
+  jitter or dragging back to the start records nothing). `gestureCancel` (Esc), Undo, or any
+  other document action arriving mid-gesture cancels it: the base is restored and no history is
+  written. View actions (zoom, snapping, tool, linked selection) keep the gesture running; a
+  gesture keeps the linked/ripple options it started with. See `docs/EDITOR_STORE_CONTRACT.md`.
 - Inspector edits with the same `coalesceKey` within 1.5 s form one undo step (one slider drag).
 - Selection changes alone, tool/snapping/zoom (`EditorViewState`) and the playhead are not undo
   steps (as in Resolve). Undo restores the selection that belonged to the restored document.
@@ -81,6 +86,15 @@ comparisons use `EPS`. Never store an unquantised time in a document.
   regardless of how many pieces it was cut into.
 - With **linked selection** on (default), selecting, splitting, deleting, moving, nudging and
   trimming act on the whole link group; trims apply the same delta to all partners.
+- **Overwrites keep links truthful** (`carveRange` → `relinkCarvedGroups` in `operations.ts`).
+  When an overwrite removes the head or tail of a linked clip, the remnant keeps its link and its
+  partners keep their full length (they now run under the new material, like an L/J-cut). When
+  it removes the middle, the two remnants each stay linked to their own sound/picture: partners
+  are cut (seamlessly) where the right remnant starts, and the right pieces form a new group. If
+  a partner that must be cut is on a locked track, the group is unlinked rather than left
+  half-linked. `linkIntegrityViolations()` (invariants.ts) checks the result in tests.
+- **Primary clip.** `doc.primaryClipId` is the clip the user clicked last (the Inspector target);
+  it is always selected (or null). Read it with `primaryClip(doc)`.
 
 ### 6. Editing semantics (Resolve)
 | Operation | Behaviour |
@@ -89,10 +103,10 @@ comparisons use `EPS`. Never store an unquantised time in a document.
 | Blade click | Splits the clicked clip (+ linked partners) at the clicked frame. |
 | Delete (lift) | Removes clips, leaves a gap. |
 | Ripple delete | Removes clips and closes the gap on every affected track (merged intervals, so deleting overlapping ranges on V1 and A1 shifts each once). Unaffected/locked tracks do not move. |
-| Move (drag/nudge) | Moves the link group; when dropped, the moved clips overwrite what they land on (carving neighbours). Clips cannot move before 0. |
+| Move (drag/nudge) | Moves the requested clips (grabbing a selected clip drags the whole selection) plus their link partners when Linked Selection is on; locked tracks never move. All clips move by one delta, clamped so none goes before 0. When dropped, the moved clips overwrite what they land on (see §5 for links). Drag and nudge of the same set give identical results. |
 | Trim | Limited by the media's source range (`sourceIn ≥ 0`, `sourceIn + duration ≤ maxDuration`), the minimum length (1 frame) and — without ripple — the neighbouring clip. Titles are not source-bounded. Trim tool = ripple trim. |
 | Insert (F9) | Splits all unlocked tracks at the playhead and pushes everything right (keeps sync). |
-| Overwrite (F10) | Replaces the range on the target track. |
+| Overwrite (F10) | Replaces the range on the target track(s); links are repaired as in §5. A refused edit (locked track, empty range, wrong track kind) changes nothing and does not move the playhead. |
 | Place on top (F12) | Puts picture on V2. |
 | Append (Shift+F12) | Adds after the end of the timeline. |
 | Add transition | Cross dissolve at the head of the selected clip, else at the picture edit nearest the playhead; length limited by the clip and the outgoing clip's tail handle. |
@@ -194,7 +208,8 @@ should build against.
 |---|---|---|
 | `EditorDocument`, `EditorViewState`, `TimelineClip`, `TrackState`, `TimelinePreset` | `types/editor.ts` | Editor data |
 | `EditorAction`, `editorReducer`, `createStore` | `engine/editorReducer.ts` | All state changes |
-| `CommandDefinition`, `CommandContext`, `TransportControls`, `canRun` | `commands/registry.ts` | Operations |
+| `CommandDefinition` (`run` may return `CommandOutcome`), `CommandContext`, `TransportControls`, `canRun` | `commands/registry.ts` | Operations |
+| `primaryClip`, `committedDoc`, multi-clip `moveBegin`, gesture rules | `engine/model.ts`, `engine/editorReducer.ts` | UI ↔ store contract (`docs/EDITOR_STORE_CONTRACT.md`) |
 | `ShortcutBinding`, `bindingsFor` | `commands/bindings.ts` | Key data |
 | `buildKeymap`, `resolveChord`, `validateCustomMapping`, `searchBindings` | `commands/keymap.ts` | Keymaps |
 | `PlaybackEngine` (`TransportControls` + `subscribe/getSnapshot`) | `media/PlaybackEngine.ts` | Clock |
