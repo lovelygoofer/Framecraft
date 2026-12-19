@@ -118,6 +118,7 @@ export function SimulatorView(props: SimulatorViewProps) {
   const [layout, setLayout] = useState<WorkspaceLayout>('standard');
   const [showMediaPool, setShowMediaPool] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
+  const [focusedClipId, setFocusedClipId] = useState<string | null>(null);
   const [source, setSource] = useState<SourceRange>(() => sourceRangeFor(MEDIA_ASSETS[0]));
   const timelineBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -204,13 +205,36 @@ export function SimulatorView(props: SimulatorViewProps) {
     engine.pause();
     dispatch({ type: 'load', doc: initialDoc });
     engine.seek(preset.playhead);
+    setFocusedClipId(null);
     setEvaluation(null);
     usedCommands.current.clear();
     keyboardBindingsUsed.current.clear();
   };
 
   // ---- Derived ------------------------------------------------------------------------------
-  const selectedClip = doc.clips.find((c) => doc.selectedClipIds.includes(c.id)) ?? null;
+  // Ephemeral UI focus hint: never creates a second selection source of truth because it is
+  // only honored while present inside doc.selectedClipIds.
+  const primaryClipId =
+    focusedClipId && doc.selectedClipIds.includes(focusedClipId)
+      ? focusedClipId
+      : (doc.clips.find((c) => doc.selectedClipIds.includes(c.id))?.id ?? null);
+  const selectedClip = primaryClipId ? (doc.clips.find((c) => c.id === primaryClipId) ?? null) : null;
+  const linkedAudioClip =
+    selectedClip && selectedClip.linkId && selectedClip.kind !== 'audio'
+      ? (doc.clips.find((c) => c.linkId === selectedClip.linkId && c.kind === 'audio') ?? null)
+      : null;
+
+  const handleSelectClip = useCallback((clipId: string | null, additive: boolean) => {
+    setFocusedClipId(clipId);
+    dispatch({ type: 'select', clipId, additive });
+  }, []);
+
+  const handleJumpToLinkedAudio = useCallback((audioClipId: string) => {
+    setFocusedClipId(audioClipId);
+    if (!storeRef.current.doc.selectedClipIds.includes(audioClipId)) {
+      dispatch({ type: 'select', clipId: audioClipId, additive: false });
+    }
+  }, []);
   const bindingLabel = (id: CommandId, text: string) => {
     const k = shortcutFor(id);
     return k ? `${text} (${k})` : text;
@@ -396,6 +420,9 @@ export function SimulatorView(props: SimulatorViewProps) {
           <div className="w-64 lg:w-72 shrink-0 h-full overflow-hidden">
             <InspectorPanel
               clip={selectedClip}
+              selectedCount={doc.selectedClipIds.length}
+              linkedAudioClip={linkedAudioClip}
+              onSelectClip={handleJumpToLinkedAudio}
               onUpdateClip={(clipId, updater, key) =>
                 dispatch({ type: 'updateClip', clipId, updater, coalesceKey: key ? `${clipId}:${key}` : undefined, at: Date.now() })
               }
@@ -450,8 +477,10 @@ export function SimulatorView(props: SimulatorViewProps) {
           doc={doc}
           view={view}
           engine={engine}
+          primaryClipId={primaryClipId}
+          onFocusClip={setFocusedClipId}
           onScrub={seekTo}
-          onSelectClip={(clipId, additive) => dispatch({ type: 'select', clipId, additive })}
+          onSelectClip={handleSelectClip}
           onMoveBegin={(clipId) => dispatch({ type: 'moveBegin', clipId })}
           onMoveUpdate={(rawDelta) => dispatch({ type: 'moveUpdate', rawDelta, playhead: engine.getTime() })}
           onTrimBegin={(clipId, edge) => dispatch({ type: 'trimBegin', clipId, edge })}

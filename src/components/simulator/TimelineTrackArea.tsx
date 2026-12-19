@@ -3,7 +3,7 @@
  * All editing logic (snapping, linked moves, trim limits, overwrite on drop, undo grouping) lives
  * in the editor reducer — this component sends begin/update/end with RAW pointer values.
  */
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Headphones, Link2, Lock, Unlock, VolumeX } from 'lucide-react';
 import type { EditorDocument, EditorViewState, TimelineClip, TrackId } from '../../types/editor';
 import type { TrimEdge } from '../../engine/operations';
@@ -16,6 +16,8 @@ export interface TimelineTrackAreaProps {
   doc: EditorDocument;
   view: EditorViewState;
   engine: PlaybackEngine;
+  primaryClipId?: string | null;
+  onFocusClip?: (clipId: string) => void;
   onScrub: (time: number) => void;
   onSelectClip: (clipId: string | null, additive: boolean) => void;
   onMoveBegin: (clipId: string) => void;
@@ -30,22 +32,36 @@ export interface TimelineTrackAreaProps {
 
 type Drag =
   | { type: 'playhead' }
-  | { type: 'move'; startX: number; moved: boolean }
-  | { type: 'trim'; startX: number; origEdge: number };
+  | { type: 'move'; clipId: string; startX: number; moved: boolean; collapseOnClick: boolean }
+  | { type: 'trim'; clipId: string; startX: number; origEdge: number };
 
 const DRAG_THRESHOLD_PX = 3;
 
 const MARKER_COLORS: Record<string, string> = { amber: '#F59E0B', emerald: '#10B981', coral: '#E5734A', blue: '#38BDF8' };
 
 export function TimelineTrackArea(props: TimelineTrackAreaProps) {
-  const { doc, view, engine } = props;
+  const { doc, view, engine, primaryClipId = null } = props;
   const { zoomPxPerSec: zoom, activeTool } = view;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const captureRef = useRef<{ el: Element; pointerId: number } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  dragRef.current = drag;
   const [bladeX, setBladeX] = useState<number | null>(null);
+
+  const propsRef = useRef(props);
+  propsRef.current = props;
 
   const timelineSeconds = Math.max(22, Math.ceil(sequenceEnd(doc) + 4));
   const totalWidth = timelineSeconds * zoom;
+
+  const selectedLinkIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of doc.clips) {
+      if (c.linkId && doc.selectedClipIds.includes(c.id)) ids.add(c.linkId);
+    }
+    return ids;
+  }, [doc.clips, doc.selectedClipIds]);
 
   const clientXToTime = (clientX: number): number => {
     const el = scrollRef.current;
@@ -54,33 +70,86 @@ export function TimelineTrackArea(props: TimelineTrackAreaProps) {
     return Math.max(0, quantize((clientX - rect.left + el.scrollLeft) / zoom));
   };
 
-  const capture = (e: React.PointerEvent) => {
+  const releaseCapture = useCallback(() => {
+    const active = captureRef.current;
+    if (!active) return;
+    captureRef.current = null;
     try {
-      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+      if (active.el.hasPointerCapture?.(active.pointerId)) {
+        active.el.releasePointerCapture(active.pointerId);
+      }
+    } catch {
+      /* synthetic events or detached element */
+    }
+  }, []);
+
+  const capture = (e: React.PointerEvent) => {
+    const el = e.currentTarget as Element;
+    try {
+      el.setPointerCapture?.(e.pointerId);
+      captureRef.current = { el, pointerId: e.pointerId };
     } catch {
       /* synthetic events */
     }
   };
+
+  const endDrag = useCallback(() => {
+    const current = dragRef.current;
+    if (!current) return;
+    dragRef.current = null;
+    setDrag(null);
+    releaseCapture();
+    if (current.type !== 'playhead') propsRef.current.onGestureEnd();
+    if (current.type === 'move' && !current.moved && current.collapseOnClick) {
+      propsRef.current.onSelectClip(current.clipId, false);
+    }
+  }, [releaseCapture]);
+
+  const cancelDrag = useCallback(() => {
+    const current = dragRef.current;
+    if (!current) return;
+    dragRef.current = null;
+    setDrag(null);
+    setBladeX(null);
+    releaseCapture();
+    if (current.type !== 'playhead') propsRef.current.onGestureCancel();
+  }, [releaseCapture]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelDrag();
+      }
+    };
+    const onWindowBlur = () => cancelDrag();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [drag, cancelDrag]);
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (activeTool === 'blade' && scrollRef.current) {
       const rect = scrollRef.current.getBoundingClientRect();
       setBladeX(e.clientX - rect.left + scrollRef.current.scrollLeft);
     } else if (bladeX !== null) setBladeX(null);
-    if (!drag) return;
-    if (drag.type === 'playhead') return props.onScrub(clientXToTime(e.clientX));
-    const dx = e.clientX - drag.startX;
-    if (drag.type === 'move') {
-      if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD_PX) return;
-      if (!drag.moved) setDrag({ ...drag, moved: true });
+    const current = dragRef.current;
+    if (!current) return;
+    if (current.type === 'playhead') return props.onScrub(clientXToTime(e.clientX));
+    const dx = e.clientX - current.startX;
+    if (current.type === 'move') {
+      if (!current.moved && Math.abs(dx) < DRAG_THRESHOLD_PX) return;
+      if (!current.moved) {
+        const next: Drag = { ...current, moved: true };
+        dragRef.current = next;
+        setDrag(next);
+      }
       props.onMoveUpdate(dx / zoom);
-    } else props.onTrimUpdate(drag.origEdge + dx / zoom);
-  };
-
-  const endDrag = () => {
-    if (!drag) return;
-    if (drag.type !== 'playhead') props.onGestureEnd();
-    setDrag(null);
+    } else props.onTrimUpdate(current.origEdge + dx / zoom);
   };
 
   const tickStep = zoom >= 60 ? 1 : zoom >= 30 ? 2 : 5;
@@ -91,20 +160,26 @@ export function TimelineTrackArea(props: TimelineTrackAreaProps) {
     e.stopPropagation();
     if (e.button !== 0) return;
     capture(e);
-    props.onSelectClip(clip.id, false);
+    if (doc.selectedClipIds.includes(clip.id)) {
+      props.onFocusClip?.(clip.id);
+    } else {
+      props.onSelectClip(clip.id, false);
+    }
     props.onTrimBegin(clip.id, edge);
-    setDrag({ type: 'trim', startX: e.clientX, origEdge: edge === 'left' ? clip.startTime : clipEnd(clip) });
+    const next: Drag = { type: 'trim', clipId: clip.id, startX: e.clientX, origEdge: edge === 'left' ? clip.startTime : clipEnd(clip) };
+    dragRef.current = next;
+    setDrag(next);
   };
+
+  const dragCursor =
+    drag?.type === 'move' ? 'cursor-grabbing' : drag?.type === 'trim' || drag?.type === 'playhead' ? 'cursor-ew-resize' : '';
 
   return (
     <div
-      className="flex-1 flex bg-[#141619] border-t border-[#262930] overflow-hidden select-none"
+      className={`flex-1 flex bg-[#141619] border-t border-[#262930] overflow-hidden select-none ${dragCursor}`}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
-      onPointerCancel={() => {
-        if (drag && drag.type !== 'playhead') props.onGestureCancel();
-        setDrag(null);
-      }}
+      onPointerCancel={cancelDrag}
       onLostPointerCapture={endDrag}
     >
       {/* Track headers */}
@@ -183,30 +258,53 @@ export function TimelineTrackArea(props: TimelineTrackAreaProps) {
           <div className="divide-y divide-[#1E2127]" onPointerDown={() => props.onSelectClip(null, false)}>
             {doc.tracks.map((track) => (
               <div key={track.id} className={`h-14 relative ${track.locked ? 'bg-[repeating-linear-gradient(135deg,#121417_0_6px,#16181c_6px_12px)]' : 'bg-[#121417]'}`}>
-                {doc.clips.filter((c) => c.trackId === track.id).map((clip) => (
-                  <ClipBlock
-                    key={clip.id}
-                    clip={clip}
-                    zoom={zoom}
-                    selected={doc.selectedClipIds.includes(clip.id)}
-                    locked={track.locked}
-                    muted={track.muted}
-                    tool={activeTool}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.button !== 0 || track.locked) return;
-                      if (activeTool === 'blade') return props.onBladeAt(clip.id, clientXToTime(e.clientX));
-                      capture(e);
-                      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-                      props.onSelectClip(clip.id, additive);
-                      if (additive) return;
-                      props.onMoveBegin(clip.id);
-                      setDrag({ type: 'move', startX: e.clientX, moved: false });
-                    }}
-                    onTrimStart={(e) => beginTrim(e, clip, 'left')}
-                    onTrimEnd={(e) => beginTrim(e, clip, 'right')}
-                  />
-                ))}
+                {doc.clips.filter((c) => c.trackId === track.id).map((clip) => {
+                  const isSelected = doc.selectedClipIds.includes(clip.id);
+                  const isLinkedUnselected = !isSelected && Boolean(clip.linkId && selectedLinkIds.has(clip.linkId));
+                  return (
+                    <ClipBlock
+                      key={clip.id}
+                      clip={clip}
+                      zoom={zoom}
+                      selected={isSelected}
+                      primary={isSelected && clip.id === primaryClipId}
+                      linkedUnselected={isLinkedUnselected}
+                      linkedSelectionOn={view.linkedSelection}
+                      locked={track.locked}
+                      muted={track.muted}
+                      tool={activeTool}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (e.button !== 0 || track.locked) return;
+                        if (activeTool === 'blade') return props.onBladeAt(clip.id, clientXToTime(e.clientX));
+                        capture(e);
+                        const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+                        if (additive) {
+                          props.onSelectClip(clip.id, true);
+                          return;
+                        }
+                        const alreadySelected = doc.selectedClipIds.includes(clip.id);
+                        if (alreadySelected) {
+                          props.onFocusClip?.(clip.id);
+                        } else {
+                          props.onSelectClip(clip.id, false);
+                        }
+                        props.onMoveBegin(clip.id);
+                        const next: Drag = {
+                          type: 'move',
+                          clipId: clip.id,
+                          startX: e.clientX,
+                          moved: false,
+                          collapseOnClick: alreadySelected && doc.selectedClipIds.length > 1,
+                        };
+                        dragRef.current = next;
+                        setDrag(next);
+                      }}
+                      onTrimStart={(e) => beginTrim(e, clip, 'left')}
+                      onTrimEnd={(e) => beginTrim(e, clip, 'right')}
+                    />
+                  );
+                })}
               </div>
             ))}
           </div>
@@ -235,6 +333,9 @@ interface ClipBlockProps {
   clip: TimelineClip;
   zoom: number;
   selected: boolean;
+  primary: boolean;
+  linkedUnselected: boolean;
+  linkedSelectionOn: boolean;
   locked: boolean;
   muted: boolean;
   tool: EditorViewState['activeTool'];
@@ -243,27 +344,71 @@ interface ClipBlockProps {
   onTrimEnd: (e: React.PointerEvent) => void;
 }
 
-const ClipBlock = React.memo(function ClipBlock({ clip, zoom, selected, locked, muted, tool, onPointerDown, onTrimStart, onTrimEnd }: ClipBlockProps) {
+const ClipBlock = React.memo(function ClipBlock({
+  clip,
+  zoom,
+  selected,
+  primary,
+  linkedUnselected,
+  linkedSelectionOn,
+  locked,
+  muted,
+  tool,
+  onPointerDown,
+  onTrimStart,
+  onTrimEnd,
+}: ClipBlockProps) {
   const colors = clip.kind === 'title' ? 'bg-[#3B2A1E] border-[#D97706]' : clip.kind === 'audio' ? 'bg-[#173329] border-[#10B981]' : 'bg-[#1B2C3E] border-[#3B82F6]';
   const width = Math.max(4, clip.duration * zoom);
-  const showHandles = tool !== 'blade' && !locked;
+  const handleWidthClass = width >= 36 ? 'w-2' : 'w-[5px]';
+  const showHandles = tool !== 'blade' && !locked && width >= 20;
+  const trimHiddenByWidth = tool !== 'blade' && !locked && width < 20;
+
+  const selectionClasses = primary
+    ? 'ring-2 ring-[#E5734A] border-[#E5734A] z-20'
+    : selected
+      ? 'ring-1 ring-[#F5A888]/90 border-[#F09A7A]/80 z-10 brightness-105'
+      : linkedUnselected
+        ? 'outline-1 outline-dashed outline-[#38BDF8]/80 outline-offset-1 opacity-95 hover:brightness-110'
+        : 'opacity-95 hover:brightness-110';
+
+  const statusSuffix = locked
+    ? ' · Locked track'
+    : linkedUnselected
+      ? ' · Linked partner (unselected)'
+      : trimHiddenByWidth
+        ? ' · Zoom in to trim edges'
+        : clip.linkId && !linkedSelectionOn
+          ? ' · Linked Selection off'
+          : '';
+
   return (
     <div
       onPointerDown={onPointerDown}
       data-clip-id={clip.id}
-      title={`${clip.name} · ${formatTimecode(clip.startTime)} – ${formatTimecode(clipEnd(clip))} · src ${clip.sourceIn.toFixed(2)}s`}
-      className={`absolute top-1.5 bottom-1.5 rounded border overflow-hidden flex flex-col justify-between ${colors} ${
-        selected ? 'ring-2 ring-[#E5734A] border-[#E5734A] z-10' : 'opacity-95 hover:brightness-110'
-      } ${muted ? 'opacity-45' : ''} ${tool === 'blade' ? 'cursor-crosshair' : locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'}`}
+      data-selected={selected ? 'true' : 'false'}
+      data-primary={primary ? 'true' : 'false'}
+      title={`${clip.name} · ${formatTimecode(clip.startTime)} – ${formatTimecode(clipEnd(clip))} · src ${clip.sourceIn.toFixed(2)}s${statusSuffix}`}
+      className={`absolute top-1.5 bottom-1.5 rounded border overflow-hidden flex flex-col justify-between ${colors} ${selectionClasses} ${
+        locked ? 'opacity-65 cursor-not-allowed' : muted ? 'opacity-45' : ''
+      } ${tool === 'blade' ? 'cursor-crosshair' : locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'}`}
       style={{ left: `${clip.startTime * zoom}px`, width: `${width}px` }}
     >
-      <div className="px-1.5 py-0.5 flex items-center justify-between gap-1 bg-black/35 text-[10px] text-[#F3F4F6] truncate pointer-events-none">
-        <span className="truncate font-medium flex items-center gap-1">
-          {clip.linkId && <Link2 className="w-2.5 h-2.5 shrink-0 text-[#C4C9D4]" aria-label="linked" />}
-          {clip.name}
-        </span>
-        <span className="font-mono tabular-nums text-[#C4C9D4] shrink-0">{clip.duration.toFixed(2)}s</span>
-      </div>
+      {width >= 28 && (
+        <div className="px-1.5 py-0.5 flex items-center justify-between gap-1 bg-black/35 text-[10px] text-[#F3F4F6] truncate pointer-events-none">
+          <span className="truncate font-medium flex items-center gap-1 min-w-0">
+            {locked && <Lock className="w-2.5 h-2.5 shrink-0 text-[#E5734A]" aria-label="locked" />}
+            {clip.linkId && (
+              <Link2
+                className={`w-2.5 h-2.5 shrink-0 ${linkedSelectionOn ? 'text-[#7CC4FA]' : 'text-[#6B7280]'}`}
+                aria-label={linkedSelectionOn ? 'linked' : 'linked (selection off)'}
+              />
+            )}
+            <span className="truncate">{clip.name}</span>
+          </span>
+          {width >= 68 && <span className="font-mono tabular-nums text-[#C4C9D4] shrink-0">{clip.duration.toFixed(2)}s</span>}
+        </div>
+      )}
 
       {clip.kind === 'video' && clip.thumbnail && (
         <div className="flex-1 flex overflow-hidden opacity-75 pointer-events-none">
@@ -279,7 +424,7 @@ const ClipBlock = React.memo(function ClipBlock({ clip, zoom, selected, locked, 
           })}
         </div>
       )}
-      {clip.kind === 'title' && (
+      {clip.kind === 'title' && width >= 40 && (
         <div className="flex-1 px-2 flex items-center text-[10px] text-[#FCD34D] truncate pointer-events-none">T · {clip.titleData?.headline ?? 'Title'}</div>
       )}
 
@@ -298,8 +443,18 @@ const ClipBlock = React.memo(function ClipBlock({ clip, zoom, selected, locked, 
       )}
       {showHandles && (
         <>
-          <div onPointerDown={onTrimStart} title="Drag to trim start" className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#E5734A]/80" />
-          <div onPointerDown={onTrimEnd} title="Drag to trim end" className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#E5734A]/80" />
+          <div
+            onPointerDown={onTrimStart}
+            title="Drag to trim start"
+            aria-label="Trim clip start"
+            className={`absolute left-0 top-0 bottom-0 ${handleWidthClass} cursor-ew-resize hover:bg-[#E5734A]/85 transition-colors`}
+          />
+          <div
+            onPointerDown={onTrimEnd}
+            title="Drag to trim end"
+            aria-label="Trim clip end"
+            className={`absolute right-0 top-0 bottom-0 ${handleWidthClass} cursor-ew-resize hover:bg-[#E5734A]/85 transition-colors`}
+          />
         </>
       )}
     </div>
